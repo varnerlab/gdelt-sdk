@@ -1,0 +1,4 @@
+[deps]
+CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
+MD5 = "6ac74813-4b46-53a4-afec-0b5dc9d7885c"
+ZipArchives = "49080126-0e18-4c2a-b176-c102e4b3760c"

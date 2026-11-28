@@ -1,0 +1,13 @@
+# TEMPORARY filters for testing. The team still needs to choose the real ones.
+# Keywords match whole words or phrases, ignoring case and punctuation.
+keywords = [
+    "federal reserve",
+    "inflation",
+    "interest rates",
+    "nfl",
+    "nba",
+    "college basketball",
+]
+
+# Exact GDELT theme codes (optional)
+themes = []
