@@ -90,13 +90,7 @@ A backup zip is removed only if its batch stamp is more than seven days old **an
 
 ## Setup
 
-Requires [Julia](https://julialang.org/downloads/). Run all commands from this folder. Install the packages once:
-
-```
-julia --project=. -e 'using Pkg; Pkg.add(["CodecZlib", "MD5", "ZipArchives"])'
-```
-
-This creates `Project.toml` (commit it) and `Manifest.toml` (the team has not yet decided whether to commit it). If `Project.toml` is already there, run this instead:
+Requires [Julia](https://julialang.org/downloads/). Run all commands from this folder. Both `Project.toml` and `Manifest.toml` (the exact package versions) are in this repository. Install the packages once:
 
 ```
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
@@ -146,7 +140,11 @@ The tests use made-up data and do not download from GDELT. They cover filtering,
 
 ## Testing so far
 
-On November 28, 2026, one live run on a Mac saved 12 of 568 rows with no malformed rows, using the temporary keywords. This is a single batch and says little about typical match rates.
+On November 28, 2026, one live run on a Mac saved 12 of 568 rows with no malformed rows, using the temporary keywords. This is a single batch and says little about typical match rates. All 33 tests also passed on that Mac after the retry update. A retry has not yet been seen to recover a real download.
+
+## Related
+
+The Bluesky data is collected by a separate recorder in the `bluesky-sdk` repository.
 
 ## Not built yet
 
