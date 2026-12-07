@@ -1,0 +1,18 @@
+# Settings for bin/run.jl (the filters are in filters.toml).
+
+# Where to save everything. A relative path starts from the gdelt-sdk folder.
+data_dir = "data"
+
+# How often (seconds) to ask GDELT whether a new batch is out. GDELT publishes
+# about every 15 minutes, and the list we ask is tiny, so once a minute is fine.
+poll_seconds = 60
+
+# After a long stop, fetch at most this many missed batches (672 = 7 days).
+# Anything older is recorded in data/state/missing_batches.txt.
+max_catchup_batches = 672
+
+# Free disk space, in GB. Below the first number the recorder logs a warning.
+# Below the second it stops, so the disk does not fill up. These are
+# placeholders until the real machine's disk is known.
+warn_free_gb = 10
+stop_free_gb = 2
