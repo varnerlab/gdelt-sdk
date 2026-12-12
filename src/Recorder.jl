@@ -22,6 +22,8 @@
 #
 #   no answer, HTTP 429, HTTP 500+   GDELT or the internet is down. The recorder
 #                                    waits and tries again, for as long as it takes.
+#   HTTP 404 for a batch of the      GDELT's list can name a batch before GDELT has
+#   last 6 hours                     the file. The recorder waits and tries again.
 #   HTTP 404 for an older batch      GDELT does not have the batch. After 2 cycles
 #                                    the recorder gives up on the batch.
 #   a bad zip, a wrong hash,         After 8 cycles the recorder gives up on the batch.
@@ -198,6 +200,10 @@ const _LONGEST_RETRY_SECONDS = 300.0;
 # and for an older batch that GDELT does not have (HTTP 404) -
 const _MAX_PROBLEM_CYCLES = 8;
 const _MAX_NOT_FOUND_CYCLES = 2;
+
+# GDELT's list can name a batch before GDELT has the file. For this long after
+# the time of a batch, HTTP 404 means that the batch is late, in seconds -
+const _LATE_BATCH_SECONDS = 6 * 3600.0;
 
 # the keys of config/settings.toml -
 const _SETTINGS_KEYS = ["data_dir", "poll_seconds", "max_catchup_batches", "warn_free_gb", "stop_free_gb"];
@@ -499,7 +505,7 @@ function _heartbeat_fields(recorder::GdeltRecorder, state::String,
     # the heartbeat. An interrupt is not about the disk, and is passed on -
     free_gb = nothing;
     try
-        free_gb = recorder.free_space(recorder.settings.data_dir) / 1e9;
+        free_gb = round(recorder.free_space(recorder.settings.data_dir) / 1e9; digits = 1);
     catch exception
         if (isa(exception, InterruptException) == true)
             rethrow();
@@ -845,16 +851,39 @@ function _is_outage(exception)::Bool
 end
 
 """
+    _is_late(recorder::GdeltRecorder, name::AbstractString) -> Bool
+
+Whether the time of the batch `name` is less than 6 hours before the clock of
+the recorder. GDELT's list can name such a batch before GDELT has the file, so
+HTTP `404` for the batch means that the batch is late, and not that GDELT does
+not have the batch. A batch whose time is after the clock is late too.
+"""
+function _is_late(recorder::GdeltRecorder, name::AbstractString)::Bool
+
+    batch_time = _batch_time(name);
+    if (isnothing(batch_time) == true)
+        return false;
+    end
+    age_seconds = div(recorder.clock() - batch_time, Millisecond(1)) / 1000.0;
+
+    return (age_seconds < _LATE_BATCH_SECONDS);
+end
+
+"""
     _try_batch!(recorder::GdeltRecorder, name::AbstractString, newest::AbstractString) -> Nothing
 
 Record the pending batch `name`, and keep the count of the failures of the batch.
 
-A failure that is about the batch, and not about the network, counts against
-the batch. HTTP `404` for a batch that is not the newest batch of GDELT's list
-counts toward the limit of 2 cycles in a row: GDELT does not have the batch.
-Any other failure about the batch counts toward the limit of 8 cycles. At its
-limit the recorder gives up on the batch, and this function returns, so that
-the cycle goes on to the next batch.
+HTTP `404` for a batch whose time is less than 6 hours before the clock of the
+recorder counts against nothing. GDELT's list can name a batch before GDELT
+has the file, so the batch is late, and the next cycle asks for the batch again.
+
+Any other failure that is about the batch, and not about the network, counts
+against the batch. HTTP `404` for a batch that is not the newest batch of
+GDELT's list counts toward the limit of 2 cycles in a row: GDELT does not have
+the batch. Any other failure about the batch counts toward the limit of 8
+cycles. At its limit the recorder gives up on the batch, and this function
+returns, so that the cycle goes on to the next batch.
 
 ### Throws
 - The exception of the failure, when the recorder has not given up on the batch. The cycle ends, and the next cycle starts again at this batch.
@@ -864,6 +893,15 @@ function _try_batch!(recorder::GdeltRecorder, name::AbstractString, newest::Abst
     try
         _record_batch!(recorder, name);
     catch exception
+
+        # GDELT lists the batch, and does not have the file yet: nothing is
+        # counted, and the next cycle asks for the batch again -
+        if (isa(exception, GdeltError) == true && exception.status == 404 && _is_late(recorder, name) == true)
+            give_up_time = _batch_time(name) + Millisecond(round(Int, _LATE_BATCH_SECONDS * 1000));
+            _log_line(recorder.settings.data_dir, "INFO", "Batch $(name) is not at GDELT yet (HTTP 404). " *
+                "The recorder asks for the batch again until $(_utc_text(give_up_time)).");
+            rethrow();
+        end
 
         # the cycles with HTTP 404 count only in a row: any other failure starts the count again -
         if (isa(exception, GdeltError) == false || exception.status != 404)

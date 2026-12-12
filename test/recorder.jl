@@ -709,6 +709,10 @@ end
     @test beat["latest_done"] == batch_file(S[5])
     @test beat["failures"] == 0
     @test beat["free_gb"] == 100.0
+
+    # the free space of the heartbeat has one decimal -
+    run.recorder.free_space = (path::String) -> 15097270620160;
+    @test GdeltSDK._heartbeat_fields(run.recorder, "waiting", nothing)["free_gb"] == 15097.3
     @test beat["filter_version"] == FILTER_VERSION
     @test beat["counters"]["cycles"] == 1
     @test beat["counters"]["batches_saved"] == 1
@@ -812,11 +816,17 @@ end
 
 @testset "recorder: an older batch that GDELT does not have is given up" begin
 
+    # the clock of the recorder says a day after the batches, so no batch is late -
+    function a_day_later(recorder::GdeltRecorder)::Nothing
+        recorder.clock = FakeClock(DateTime(2026, 11, 2, 1, 5));
+        return nothing;
+    end
+
     # GDELT has no batch S[3]: two cycles with HTTP 404, then the recorder moves on -
     dir = mktempdir();
     GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
     fake = FakeGdelt([S[1], S[2], S[4], S[5]], S[5]);
-    run = run_fake(dir, fake; pauses = 2);
+    run = run_fake(dir, fake; pauses = 2, prepare = a_day_later);
 
     @test run.waits == [30.0, 10.0]
     @test isfile(meta_file(dir, S[2])) == true
@@ -842,12 +852,89 @@ end
         end
         return nothing;
     end
-    run = run_fake(dir, fake; pauses = 3, on_pause = gone_after_one);
+    run = run_fake(dir, fake; pauses = 3, on_pause = gone_after_one, prepare = a_day_later);
 
     @test run.waits == [30.0, 60.0, 10.0]
     @test run.beats[2]["counters"]["batches_given_up"] == 0
     @test run.beats[3]["counters"]["batches_given_up"] == 1
     @test asked_for(fake, batch_file(S[3])) == 3
+end
+
+@testset "recorder: a batch that GDELT lists before it has the file is waited for" begin
+
+    # the clock of the test recorder says 01:05, five minutes after S[5], the
+    # newest batch of GDELT's list. GDELT answers HTTP 404 for the file of
+    # S[3], a batch of the last six hours, in two cycles. The batch is late,
+    # and not missing: the recorder asks again, and saves the batches in their order -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[2]));
+    fake = FakeGdelt(S[3:5], S[5]);
+    fake.status[batch_file(S[3])] = 404;
+    function arrives_after_two(number::Int)::Nothing
+        if (number == 2)
+            delete!(fake.status, batch_file(S[3]));
+        end
+        return nothing;
+    end
+    run = run_fake(dir, fake; pauses = 3, on_pause = arrives_after_two);
+
+    @test run.waits == [30.0, 60.0, 10.0]
+    @test run.beats[2]["state"] == "retrying"
+    @test run.beats[2]["counters"]["batches_saved"] == 0
+    @test run.beats[2]["counters"]["batches_given_up"] == 0
+    @test run.beats[3]["counters"]["batches_saved"] == 3
+    @test run.beats[3]["counters"]["batches_given_up"] == 0
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test asked_for(fake, batch_file(S[3])) == 3
+    @test asked_for(fake, batch_file(S[4])) == 1
+    @test isempty(run.recorder.not_found) == true
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+    @test occursin("Batch $(batch_file(S[3])) is not at GDELT yet (HTTP 404)", log_of(dir)) == true
+    @test occursin("until 2026-11-01T06:30:00Z", log_of(dir)) == true
+    @test occursin("gives up", log_of(dir)) == false
+
+    # the newest batch of GDELT's list stays away for nine cycles, and the recorder still waits for the batch -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[4]));
+    fake = FakeGdelt(S[5:5], S[5]);
+    fake.status[batch_file(S[5])] = 404;
+    run = run_fake(dir, fake; pauses = 9);
+
+    @test run.waits == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 300.0, 300.0, 300.0]
+    @test run.beats[9]["counters"]["batches_given_up"] == 0
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test isempty(run.recorder.problems) == true
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[4])
+
+    # one second before six hours after the time of S[3], the batch is still late -
+    function almost_six_hours(recorder::GdeltRecorder)::Nothing
+        recorder.clock = FakeClock(DateTime(2026, 11, 1, 6, 29, 59));
+        return nothing;
+    end
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[2]));
+    fake = FakeGdelt(S[4:5], S[5]);
+    run = run_fake(dir, fake; pauses = 2, prepare = almost_six_hours);
+
+    @test run.waits == [30.0, 60.0]
+    @test run.beats[2]["counters"]["batches_given_up"] == 0
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+
+    # six hours after the time of S[3], HTTP 404 means that GDELT does not have
+    # the batch: two cycles, and the recorder moves on -
+    function six_hours(recorder::GdeltRecorder)::Nothing
+        recorder.clock = FakeClock(DateTime(2026, 11, 1, 6, 30));
+        return nothing;
+    end
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[2]));
+    fake = FakeGdelt(S[4:5], S[5]);
+    run = run_fake(dir, fake; pauses = 2, prepare = six_hours);
+
+    @test run.waits == [30.0, 10.0]
+    @test run.beats[2]["counters"]["batches_given_up"] == 1
+    @test run.beats[2]["counters"]["batches_saved"] == 2
+    @test occursin(S[3], read(joinpath(dir, "state", "missing_batches.txt"), String)) == true
 end
 
 @testset "recorder: more missed batches than the catch-up limit" begin
