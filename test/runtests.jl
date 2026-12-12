@@ -14,4 +14,5 @@ include("server.jl"); # the local server of the tests, and the fixtures
 @testset "GdeltSDK" begin
     include("recorder.jl"); # the recorder, which this package does not hold yet
     include("client.jl");   # the client and the error
+    include("query.jl");    # the query APIs: DOC 2.0
 end

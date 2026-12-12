@@ -8,9 +8,12 @@ module GdeltSDK
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
 
     # load my codes -
-    include("Types.jl")      # the hosts, the client, the error, and the abstract hierarchy
-    include("Factory.jl")    # the constructor of the client that checks its values
-    include("Network.jl")    # the pacing, the HTTP call with its retries
+    include("Types.jl")          # the hosts, the client, the error, and the abstract hierarchy
+    include("types/Query.jl")    # the models of the query APIs
+    include("Factory.jl")        # the client constructor, and what every build(...) method shares
+    include("factory/Query.jl")  # the build(...) and url(...) methods of the query APIs
+    include("Handler.jl")        # the functions that process the responses
+    include("Network.jl")        # the pacing, the HTTP call with its retries, and the api(...) method
 
     # ---------------------------------------------------------------------
     # what do we export?
@@ -18,6 +21,9 @@ module GdeltSDK
 
     # the client and the error -
     export GdeltClient, GdeltError
+
+    # the verbs. build makes a model, url builds its address, and api reads -
+    export build, url, api
 
     # the hosts -
     export GDELT_API_BASE_URL, GDELT_DATA_BASE_URL
@@ -29,5 +35,13 @@ module GdeltSDK
     export AbstractGdeltFileListEndpointModel, AbstractGdeltFileEndpointModel
     export AbstractGdeltEventsFileEndpointModel, AbstractGdeltGraphFileEndpointModel
     export AbstractGdeltLookupEndpointModel
+
+    # the response handlers -
+    export process_articles_response_dataframe
+
+    # the endpoint models -
+
+    # DOC 2.0 endpoints -
+    export MyGdeltDocArticleListEndpointModel
 
 end # module GdeltSDK

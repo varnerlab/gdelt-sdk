@@ -180,3 +180,58 @@ function _http_get(client::GdeltClient, request_url::String)::Vector{UInt8}
 end
 
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
+
+# --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
+"""
+    api(client::GdeltClient, model::AbstractGdeltEndpointModel; handler::Function = _default_handler)
+
+Call the GDELT endpoint that `model` describes, and return the result of the
+handler, which is a `DataFrame` for the default handler of every endpoint.
+
+The method builds the address with [`url`](@ref), sends an HTTP GET, and hands
+the response body to `handler`. A request to the host of the query APIs waits
+its turn, so that GDELT gets at most one request every
+`client.min_interval_seconds`, and a request that GDELT answers with HTTP `429`
+is sent again after a wait.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the hosts and the request settings.
+- `model::AbstractGdeltEndpointModel`: the endpoint model, from a [`build`](@ref) method.
+- `handler::Function`: called as `handler(typeof(model), body)`, where `body` is the response body as a `String`. The default is the handler of the endpoint, which returns a `DataFrame`.
+
+### Returns
+- The value that `handler` returns: a `DataFrame` with one row per record, for the default handler.
+
+### Throws
+- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses.
+- `GdeltError`: when the request fails, or when GDELT answers HTTP `200` with an error message in place of a result.
+
+### Example
+```julia
+client = GdeltClient();
+model = build(MyGdeltDocArticleListEndpointModel, (query = "inflation", timespan = "1d"));
+articles = api(client, model);
+```
+"""
+function api(client::GdeltClient, model::AbstractGdeltEndpointModel;
+    handler::Function = _default_handler)
+
+    # the address of the request, which also checks the model -
+    request_url = url(client, model);
+
+    # make the request -
+    body = String(_http_get(client, request_url));
+
+    # process the response. A handler that finds an error message in the body
+    # does not know the address, so the address is filled in here -
+    try
+        return handler(typeof(model), body);
+    catch exception
+        if (isa(exception, GdeltError) == true && isempty(exception.url) == true)
+            throw(GdeltError(exception.status, request_url, exception.message));
+        end
+        rethrow();
+    end
+end
+
+# --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #
