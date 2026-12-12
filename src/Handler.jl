@@ -3,7 +3,8 @@
 # =============================================================================
 # A handler turns the body of a GDELT response into a table. The api(...)
 # method calls a handler as handler(model, body), where model is the type of
-# the endpoint model and body is the response body.
+# the endpoint model and body is the response body: a String for a query API,
+# a file list, or a lookup table, and the bytes Vector{UInt8} for a packed file.
 #
 # The `_default_handler` function has one method per endpoint type, so
 # api(client, model) returns the right table with no handler argument. Pass
@@ -41,6 +42,28 @@ const _GDELT_TIMELINE_INFO_COLUMNS = vcat(_GDELT_TIMELINE_COLUMNS, ["toparts" =>
 # a tone bin of a tone chart, and a word of a word cloud -
 const _GDELT_TONECHART_COLUMNS = ["bin" => Int64, "count" => Int64, "toparts" => Any];
 const _GDELT_WORDCLOUD_COLUMNS = ["label" => String, "count" => Float64];
+
+# The columns of the GDELT 2.0 files that hold numbers. Every other column is
+# text: a code such as EventCode keeps its leading zero, and a column of the
+# GKG that holds a delimited list stays as GDELT wrote it.
+const _GDELT_EVENT_NUMBERS = Dict{String,DataType}(
+    "GLOBALEVENTID" => Int64, "SQLDATE" => Int64, "MonthYear" => Int64, "Year" => Int64,
+    "FractionDate" => Float64, "IsRootEvent" => Int64, "QuadClass" => Int64,
+    "GoldsteinScale" => Float64, "NumMentions" => Int64, "NumSources" => Int64,
+    "NumArticles" => Int64, "AvgTone" => Float64,
+    "Actor1Geo_Type" => Int64, "Actor1Geo_Lat" => Float64, "Actor1Geo_Long" => Float64,
+    "Actor2Geo_Type" => Int64, "Actor2Geo_Lat" => Float64, "Actor2Geo_Long" => Float64,
+    "ActionGeo_Type" => Int64, "ActionGeo_Lat" => Float64, "ActionGeo_Long" => Float64,
+    "DATEADDED" => Int64);
+
+const _GDELT_MENTION_NUMBERS = Dict{String,DataType}(
+    "GLOBALEVENTID" => Int64, "EventTimeDate" => Int64, "MentionTimeDate" => Int64,
+    "MentionType" => Int64, "SentenceID" => Int64, "Actor1CharOffset" => Int64,
+    "Actor2CharOffset" => Int64, "ActionCharOffset" => Int64, "InRawText" => Int64,
+    "Confidence" => Int64, "MentionDocLen" => Int64, "MentionDocTone" => Float64);
+
+const _GDELT_GKG_NUMBERS = Dict{String,DataType}(
+    "DATE" => Int64, "SourceCollectionIdentifier" => Int64);
 
 """
     _json_body(model::Type, body::String) -> Dict{String,Any}
@@ -432,6 +455,105 @@ function process_wordcloud_response_dataframe(model::Type, body::String)::DataFr
     return _entries_table(_json_list(payload, "wordcloud"), _GDELT_WORDCLOUD_COLUMNS);
 end
 
+"""
+    process_file_list_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn a GDELT file list into a table with one row per file.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body: one line per file, either `<size> <md5> <address>` or the address alone.
+
+### Returns
+- `DataFrame`: one row per file, with the columns:
+    - `time::DateTime`: the time that starts the name of the file, in UTC. For a GDELT 2.0 file the time is the stamp of its batch.
+    - `url::String`: the address of the file, as GDELT wrote it.
+    - `name::String`: the name of the file, e.g. `"20261212141500.gkg.csv.zip"`.
+    - `size::Union{Missing,Int64}`: the size of the file in bytes, or `missing` when the list does not give sizes.
+    - `md5::Union{Missing,String}`: the MD5 hash of the file, or `missing` when the list does not give hashes.
+
+  A line that does not name a file is skipped.
+"""
+function process_file_list_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _file_list_table(body);
+end
+
+"""
+    process_events_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 2.0 events file into a table with one row per event.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file.
+
+### Returns
+- `DataFrame`: one row per event, with the 61 columns of [`GDELT_EVENT_COLUMNS`](@ref). A column that holds a number, e.g. `GoldsteinScale` or `NumMentions`, is `Union{Missing,Float64}` or `Union{Missing,Int64}`, with `missing` for an empty field. Every other column is a `String`, so a code such as `EventCode` keeps its leading zero.
+
+  A row that does not have 61 fields is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+"""
+function process_events_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+    table = _tabbed_table(text, GDELT_EVENT_COLUMNS);
+
+    return _parse_columns!(table, _GDELT_EVENT_NUMBERS);
+end
+
+"""
+    process_mentions_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 2.0 mentions file into a table with one row per mention of an event.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file.
+
+### Returns
+- `DataFrame`: one row per mention, with the 16 columns of [`GDELT_MENTION_COLUMNS`](@ref). A column that holds a number, e.g. `Confidence` or `MentionDocTone`, is `Union{Missing,Int64}` or `Union{Missing,Float64}`, with `missing` for an empty field. Every other column is a `String`.
+
+  A row that does not have 16 fields is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+"""
+function process_mentions_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+    table = _tabbed_table(text, GDELT_MENTION_COLUMNS);
+
+    return _parse_columns!(table, _GDELT_MENTION_NUMBERS);
+end
+
+"""
+    process_gkg_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 2.0 Global Knowledge Graph (GKG) file into a table with one row per article.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file.
+
+### Returns
+- `DataFrame`: one row per article, with the 27 columns of [`GDELT_GKG_COLUMNS`](@ref). The columns `DATE` and `SourceCollectionIdentifier` are `Union{Missing,Int64}`. Every other column is a `String`. A column that holds a delimited list, e.g. `V2Themes` or `V2Tone`, stays as GDELT wrote it; the GKG codebook gives the delimiters of each column.
+
+  A row that does not have 27 fields is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+"""
+function process_gkg_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+    table = _tabbed_table(text, GDELT_GKG_COLUMNS);
+
+    return _parse_columns!(table, _GDELT_GKG_NUMBERS);
+end
+
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT BELOW HERE ======================== #
@@ -459,5 +581,18 @@ _default_handler(m::Type{MyGdeltDocWordCloudImageTagsEndpointModel}, r::String) 
     process_wordcloud_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltDocWordCloudImageWebTagsEndpointModel}, r::String) =
     process_wordcloud_response_dataframe(m, r);
+
+
+# GDELT 2.0 file feeds -
+_default_handler(m::Type{MyGdeltLatestFilesEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltMasterFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltEventsFileEndpointModel}, r::Vector{UInt8}) =
+    process_events_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltMentionsFileEndpointModel}, r::Vector{UInt8}) =
+    process_mentions_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltGkgFileEndpointModel}, r::Vector{UInt8}) =
+    process_gkg_file_response_dataframe(m, r);
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT ABOVE HERE ======================== #

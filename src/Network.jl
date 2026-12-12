@@ -96,7 +96,59 @@ function _root_cause(exception)
 end
 
 """
-    _http_get(client::GdeltClient, request_url::String) -> Vector{UInt8}
+    _send(request_url::String, request_headers::Vector{Pair{String,String}},
+        timeout_seconds::Int, path::Union{Nothing,String}) -> HTTP.Response
+
+Send one HTTP GET to `request_url`, and return the response. The HTTP library
+does not throw for a status and does not retry, because [`_http_get`](@ref)
+handles the status and the retries.
+
+With a `path`, the HTTP library writes the response body to the file at `path`
+as the body arrives, so that a large GDELT file is never held in memory. The
+file is replaced by each call.
+"""
+function _send(request_url::String, request_headers::Vector{Pair{String,String}},
+    timeout_seconds::Int, path::Union{Nothing,String})::HTTP.Response
+
+    # the body in memory -
+    if (isnothing(path) == true)
+        return HTTP.get(request_url, request_headers; status_exception = false,
+            retry = false, redirect = true, readtimeout = timeout_seconds);
+    end
+
+    # the body in a file -
+    sink = open(path, "w");
+    try
+        return HTTP.get(request_url, request_headers; status_exception = false,
+            retry = false, redirect = true, readtimeout = timeout_seconds, response_stream = sink);
+    finally
+        close(sink);
+    end
+end
+
+"""
+    _body_start(response::HTTP.Response, path::Union{Nothing,String}) -> String
+
+The first `_MESSAGE_LENGTH` characters of a response body, for the message of
+a `GdeltError`. The body is in the file at `path` when [`_send`](@ref) was
+given a `path`, and in `response` otherwise.
+"""
+function _body_start(response::HTTP.Response, path::Union{Nothing,String})::String
+
+    bytes = UInt8[];
+    if (isnothing(path) == true)
+        bytes = copy(response.body);
+    elseif (isfile(path) == true)
+        file = open(path, "r");
+        bytes = read(file, 4 * _MESSAGE_LENGTH);
+        close(file);
+    end
+
+    return first(_valid_text(bytes), _MESSAGE_LENGTH);
+end
+
+"""
+    _http_get(client::GdeltClient, request_url::String, path::Union{Nothing,String} = nothing) -> Vector{UInt8}
 
 Send an HTTP GET to `request_url`, and return the response body. The call
 paces a request to the host of the query APIs, follows a redirect, and retries
@@ -110,15 +162,17 @@ back. The wait before each retry is the next entry of
 ### Arguments
 - `client::GdeltClient`: the client, which holds the user agent, the timeout, the pacing interval, and the waits before the retries.
 - `request_url::String`: the complete address of the request.
+- `path::Union{Nothing,String}`: a file to write the response body to. The default, `nothing`, keeps the body in memory.
 
 ### Returns
-- `Vector{UInt8}`: the response body, when the status is from `200` to `299`.
+- `Vector{UInt8}`: the response body, when the status is from `200` to `299`. With a `path` the body is in the file, and the function returns no bytes.
 
 ### Throws
 - `GdeltError`: when the last try fails. The `status` field holds the HTTP status, or `nothing` when no response came back.
 - `InterruptException`: when the user stops the call.
 """
-function _http_get(client::GdeltClient, request_url::String)::Vector{UInt8}
+function _http_get(client::GdeltClient, request_url::String,
+    path::Union{Nothing,String} = nothing)::Vector{UInt8}
 
     request_headers = ["User-Agent" => client.user_agent];
     timeout_seconds = ceil(Int, client.timeout_seconds);
@@ -129,13 +183,11 @@ function _http_get(client::GdeltClient, request_url::String)::Vector{UInt8}
         # wait for our turn on the host of the query APIs -
         _pace!(client, request_url);
 
-        # send the request. We handle the status and the retries on our own, so
-        # the HTTP library does NOT throw for a status and does NOT retry -
+        # send the request -
         response = nothing;
         failure = nothing;
         try
-            response = HTTP.get(request_url, request_headers; status_exception = false,
-                retry = false, redirect = true, readtimeout = timeout_seconds);
+            response = _send(request_url, request_headers, timeout_seconds, path);
         catch exception
 
             # an interrupt is the user stopping the call, not a network failure -
@@ -153,12 +205,14 @@ function _http_get(client::GdeltClient, request_url::String)::Vector{UInt8}
 
             # a status from 200 to 299 is a successful call -
             if (200 <= response.status < 300)
-                return response.body;
+                if (isnothing(path) == true)
+                    return response.body;
+                end
+                return UInt8[];
             end
 
             # GDELT answered with an error. Only a 429 and a server error are worth another try -
-            failure = GdeltError(Int(response.status), request_url,
-                first(String(copy(response.body)), _MESSAGE_LENGTH));
+            failure = GdeltError(Int(response.status), request_url, _body_start(response, path));
             if (response.status != 429 && response.status < 500)
                 throw(failure);
             end
@@ -179,6 +233,89 @@ function _http_get(client::GdeltClient, request_url::String)::Vector{UInt8}
     throw(GdeltError(nothing, request_url, "the request was never sent"));
 end
 
+"""
+    _is_binary(model::Type) -> Bool
+
+Whether the response of an endpoint is a packed file, and not text. The
+[`api`](@ref) method hands the body of a packed file to the handler as bytes,
+`Vector{UInt8}`, and the body of any other endpoint as a `String`.
+"""
+function _is_binary(model::Type)::Bool
+
+    return (model <: AbstractGdeltFileEndpointModel);
+end
+
+"""
+    _is_windowed_list(model::Type) -> Bool
+
+Whether an endpoint is a file list that is too long to hold in memory, so that
+the [`api`](@ref) method reads the list from a temporary file and keeps the
+lines between the `start` and the `stop` of the model. Such a model has the
+fields `start` and `stop`.
+"""
+function _is_windowed_list(model::Type)::Bool
+
+    return (model === MyGdeltMasterFileListEndpointModel);
+end
+
+"""
+    _line_in_window(line::AbstractString, start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime}) -> Bool
+
+Whether a line of a file list names a file whose time is `start` or later and
+`stop` or earlier. An end that is `nothing` is open. With both ends open every
+line is in the window.
+"""
+function _line_in_window(line::AbstractString, start::Union{Nothing,DateTime},
+    stop::Union{Nothing,DateTime})::Bool
+
+    if (isnothing(start) == true && isnothing(stop) == true)
+        return true;
+    end
+
+    # a line that names no file is in no window -
+    entry = _file_list_entry(line);
+    if (isnothing(entry) == true)
+        return false;
+    end
+
+    if (isnothing(start) == false && entry.time < start)
+        return false;
+    end
+
+    if (isnothing(stop) == false && entry.time > stop)
+        return false;
+    end
+
+    return true;
+end
+
+"""
+    _windowed_list_body(client::GdeltClient, model::AbstractGdeltFileListEndpointModel) -> String
+
+The lines of a long file list that are in the window of `model`, joined into
+one text. The list is saved to a temporary file and read line by line, so that
+a list of 130 MB never becomes a text of 130 MB in memory. The temporary file
+is deleted before the function returns.
+"""
+function _windowed_list_body(client::GdeltClient, model::AbstractGdeltFileListEndpointModel)::String
+
+    directory = mktempdir();
+    try
+        path = download(client, model, directory);
+
+        lines = String[];
+        for line ∈ eachline(path)
+            if (_line_in_window(line, model.start, model.stop) == true)
+                push!(lines, line);
+            end
+        end
+
+        return join(lines, "\n");
+    finally
+        rm(directory; recursive = true, force = true);
+    end
+end
+
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
 
 # --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
@@ -197,7 +334,7 @@ is sent again after a wait.
 ### Arguments
 - `client::GdeltClient`: the client, which holds the hosts and the request settings.
 - `model::AbstractGdeltEndpointModel`: the endpoint model, from a [`build`](@ref) method.
-- `handler::Function`: called as `handler(typeof(model), body)`, where `body` is the response body as a `String`. The default is the handler of the endpoint, which returns a `DataFrame`.
+- `handler::Function`: called as `handler(typeof(model), body)`, where `body` is the response body: a `String`, or the bytes `Vector{UInt8}` for a model of a packed file, e.g. a GDELT 2.0 events file. The default is the handler of the endpoint, which returns a `DataFrame`.
 
 ### Returns
 - The value that `handler` returns: a `DataFrame` with one row per record, for the default handler.
@@ -219,8 +356,16 @@ function api(client::GdeltClient, model::AbstractGdeltEndpointModel;
     # the address of the request, which also checks the model -
     request_url = url(client, model);
 
-    # make the request -
-    body = String(_http_get(client, request_url));
+    # make the request. The body of a packed file stays bytes, the body of a
+    # long file list is cut to the window of the model, and any other body is text -
+    body = nothing;
+    if (_is_binary(typeof(model)) == true)
+        body = _http_get(client, request_url);
+    elseif (_is_windowed_list(typeof(model)) == true)
+        body = _windowed_list_body(client, model);
+    else
+        body = String(_http_get(client, request_url));
+    end
 
     # process the response. A handler that finds an error message in the body
     # does not know the address, so the address is filled in here -
@@ -232,6 +377,61 @@ function api(client::GdeltClient, model::AbstractGdeltEndpointModel;
         end
         rethrow();
     end
+end
+
+"""
+    download(client::GdeltClient, model::Union{AbstractGdeltFileEndpointModel,AbstractGdeltFileListEndpointModel},
+        directory::AbstractString) -> String
+
+Save the GDELT file, or the file list, that `model` describes into `directory`,
+as GDELT sent it, and return the path of the saved file. The file keeps the
+name that it has on GDELT's server, e.g. `20261212141500.gkg.csv.zip`.
+
+Use the `download` method to keep a file, and for a file that is too large for
+a table in memory. The body is written to disk as it arrives. The file is
+written under a name that ends with `.part` and renamed when the download is
+complete, so that a download that fails leaves no file that looks complete.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files and the request settings.
+- `model`: the endpoint model of a file or of a file list, from a [`build`](@ref) method.
+- `directory::AbstractString`: the folder to save the file in. The folder is made when it does not exist.
+
+### Returns
+- `String`: the path of the saved file. A file of the same name in `directory` is replaced.
+
+### Throws
+- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses.
+- `GdeltError`: when the request fails, e.g. with the status `404` for a stamp that GDELT has no file for.
+
+### Example
+```julia
+client = GdeltClient();
+model = build(MyGdeltGkgFileEndpointModel, (stamp = "20261212141500",));
+path = download(client, model, "data");
+```
+"""
+function Base.download(client::GdeltClient,
+    model::Union{AbstractGdeltFileEndpointModel,AbstractGdeltFileListEndpointModel},
+    directory::AbstractString)::String
+
+    # the address of the request, which also checks the model -
+    request_url = url(client, model);
+
+    # the file keeps its name -
+    mkpath(directory);
+    path = joinpath(directory, _file_name(request_url));
+    part_path = path * ".part";
+
+    # write to the .part name, and rename when the body is complete -
+    try
+        _http_get(client, request_url, part_path);
+        mv(part_path, path; force = true);
+    finally
+        rm(part_path; force = true);
+    end
+
+    return path;
 end
 
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #

@@ -6,14 +6,19 @@ module GdeltSDK
     import Dates: DateTime, Date, now, UTC # the time stamps of the files and the records
     import Dates: format, @dateformat_str # reading and writing a time stamp as text
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
+    import CodecZlib: GzipDecompressor # unpack the gzip files of GDELT
+    import ZipArchives: ZipReader, zip_names, zip_readentry # unpack the zip files of GDELT
 
     # load my codes -
     include("Types.jl")          # the hosts, the client, the error, and the abstract hierarchy
     include("types/Query.jl")    # the models of the query APIs
+    include("types/Files.jl")    # the models of the file feeds, and the columns of their files
+    include("Utility.jl")        # unpacking a GDELT file, and turning its text into a table
     include("Factory.jl")        # the client constructor, and what every build(...) method shares
     include("factory/Query.jl")  # the build(...) and url(...) methods of the query APIs
+    include("factory/Files.jl")  # the build(...) and url(...) methods of the file feeds
     include("Handler.jl")        # the functions that process the responses
-    include("Network.jl")        # the pacing, the HTTP call with its retries, and the api(...) method
+    include("Network.jl")        # the pacing, the HTTP call, and the api(...) and download(...) methods
 
     # ---------------------------------------------------------------------
     # what do we export?
@@ -22,7 +27,9 @@ module GdeltSDK
     # the client and the error -
     export GdeltClient, GdeltError
 
-    # the verbs. build makes a model, url builds its address, and api reads -
+    # the verbs. build makes a model, url builds its address, and api reads it
+    # into a table. The fourth verb, download(client, model, directory), saves a
+    # file to disk. It is a method of Base.download, so it needs no export -
     export build, url, api
 
     # the hosts -
@@ -41,6 +48,11 @@ module GdeltSDK
     export process_timeline_response_dataframe, process_timeline_raw_response_dataframe
     export process_timeline_info_response_dataframe, process_tonechart_response_dataframe
     export process_wordcloud_response_dataframe
+    export process_file_list_response_dataframe, process_events_file_response_dataframe
+    export process_mentions_file_response_dataframe, process_gkg_file_response_dataframe
+
+    # the columns of the GDELT files, which have no header row -
+    export GDELT_EVENT_COLUMNS, GDELT_MENTION_COLUMNS, GDELT_GKG_COLUMNS
 
     # the endpoint models -
 
@@ -58,5 +70,12 @@ module GdeltSDK
     export MyGdeltDocToneChartEndpointModel
     export MyGdeltDocWordCloudImageTagsEndpointModel
     export MyGdeltDocWordCloudImageWebTagsEndpointModel
+
+    # GDELT 2.0 file feeds -
+    export MyGdeltLatestFilesEndpointModel
+    export MyGdeltMasterFileListEndpointModel
+    export MyGdeltEventsFileEndpointModel
+    export MyGdeltMentionsFileEndpointModel
+    export MyGdeltGkgFileEndpointModel
 
 end # module GdeltSDK

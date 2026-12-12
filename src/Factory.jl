@@ -56,7 +56,7 @@ end
     _typed_value(value, kind::Type, key::Symbol, name::String)
 
 Return `value` as a `kind`, where `kind` is the type of the field that `value`
-is for: `String`, `Int64`, or `Bool`.
+is for: `String`, `Int64`, `Bool`, or `DateTime`.
 
 Any text is taken for a `String` field, and any whole number for an `Int64`
 field. A `Bool` is not taken for a number: `true` for a `maxrecords` is a
@@ -79,12 +79,18 @@ function _typed_value(value, kind::Type, key::Symbol, name::String)
         return Int64(value);
     end
 
+    if (kind === DateTime && isa(value, DateTime) == true)
+        return value;
+    end
+
     # the plain word for each kind, for the message -
     word = "text, a String";
     if (kind === Bool)
         word = "true or false";
     elseif (kind === Int64)
         word = "a whole number, an Int64";
+    elseif (kind === DateTime)
+        word = "a DateTime, e.g. DateTime(2026, 12, 1)";
     end
 
     throw(ArgumentError("$(name) got $(key) = $(repr(value)), of type $(typeof(value)). " *
@@ -126,6 +132,26 @@ function _optional_value(data::NamedTuple, key::Symbol, kind::Type, name::String
     end
 
     return _typed_value(data[key], kind, key, name);
+end
+
+"""
+    _default_value(data::NamedTuple, key::Symbol, kind::Type, default, name::String)
+
+Return the value that `data` holds under the optional key `key`, as a `kind`, or
+`default` when `data` does not have the key. A key whose value is `nothing`
+reads the same as a key that was left out.
+
+### Throws
+- `ArgumentError`: when the value is not of the kind that the field takes.
+"""
+function _default_value(data::NamedTuple, key::Symbol, kind::Type, default, name::String)
+
+    value = _optional_value(data, key, kind, name);
+    if (isnothing(value) == true)
+        return default;
+    end
+
+    return value;
 end
 
 # === READING THE DATA OF A build(...) CALL ABOVE HERE ======================= #
@@ -331,6 +357,25 @@ function _assert_window(timespan::Union{Nothing,String}, startdatetime::Union{No
     if (isnothing(startdatetime) == false && isnothing(enddatetime) == false && enddatetime < startdatetime)
         throw(ArgumentError("$(name) got an enddatetime, $(enddatetime), that is before its " *
             "startdatetime, $(startdatetime)."));
+    end
+
+    return nothing;
+end
+
+"""
+    _assert_time_window(start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime}, name::String)
+
+Check the window of a file list: the `stop` is not before the `start`. Either
+end can be left out. The function returns `nothing`.
+
+### Throws
+- `ArgumentError`: when `stop` is before `start`.
+"""
+function _assert_time_window(start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime},
+    name::String)::Nothing
+
+    if (isnothing(start) == false && isnothing(stop) == false && stop < start)
+        throw(ArgumentError("$(name) got a stop, $(stop), that is before its start, $(start)."));
     end
 
     return nothing;

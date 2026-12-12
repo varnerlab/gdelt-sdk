@@ -1,0 +1,3 @@
+37198 9475edc4b19325f7a5f8d9b1fbd269cb http://data.gdeltproject.org/gdeltv2/20261212143000.translation.export.CSV.zip
+55211 d025a8eb29befd34026436349387bafb http://data.gdeltproject.org/gdeltv2/20261212143000.translation.mentions.CSV.zip
+7349299 d3437a4465ff91b7364656ca4f22463c http://data.gdeltproject.org/gdeltv2/20261212143000.translation.gkg.csv.zip
