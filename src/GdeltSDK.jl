@@ -10,6 +10,7 @@ module GdeltSDK
     # load my codes -
     include("Types.jl")      # the hosts, the client, the error, and the abstract hierarchy
     include("Factory.jl")    # the constructor of the client that checks its values
+    include("Network.jl")    # the pacing, the HTTP call with its retries
 
     # ---------------------------------------------------------------------
     # what do we export?

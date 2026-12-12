@@ -9,6 +9,8 @@
 # =============================================================================
 using Test
 
+include("server.jl"); # the local server of the tests, and the fixtures
+
 @testset "GdeltSDK" begin
     include("recorder.jl"); # the recorder, which this package does not hold yet
     include("client.jl");   # the client and the error
