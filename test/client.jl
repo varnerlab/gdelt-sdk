@@ -29,6 +29,10 @@ import HTTP
     @test sprint(showerror, GdeltError(404, "https://x/y", "Not Found")) == "GdeltError: HTTP 404 from https://x/y: Not Found"
     @test sprint(showerror, GdeltError(nothing, "https://x/y", "connection refused")) == "GdeltError: no response from https://x/y: connection refused"
 
+    # an answer with no text, e.g. the HTTP 404 of the data host, ends at the address -
+    @test sprint(showerror, GdeltError(404, "https://x/y", "")) == "GdeltError: HTTP 404 from https://x/y"
+    @test sprint(showerror, GdeltError(nothing, "https://x/y", "")) == "GdeltError: no response from https://x/y"
+
     # the abstract hierarchy -
     @test AbstractGdeltDocEndpointModel <: AbstractGdeltQueryEndpointModel
     @test AbstractGdeltQueryEndpointModel <: AbstractGdeltEndpointModel

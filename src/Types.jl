@@ -111,17 +111,23 @@ end
     Base.showerror(io::IO, error::GdeltError)
 
 Print a [`GdeltError`](@ref) on one line: the HTTP status and the address when
-GDELT answered, and "no response" and the address when GDELT did not.
+GDELT answered, and "no response" and the address when GDELT did not. The
+message of the error follows the address, when the error has a message.
 """
 function Base.showerror(io::IO, error::GdeltError)
 
     # no status means that no response came back -
     if (isnothing(error.status) == true)
-        print(io, "GdeltError: no response from $(error.url): $(error.message)");
-        return nothing;
+        print(io, "GdeltError: no response from $(error.url)");
+    else
+        print(io, "GdeltError: HTTP $(error.status) from $(error.url)");
     end
 
-    print(io, "GdeltError: HTTP $(error.status) from $(error.url): $(error.message)");
+    # an answer can come with no text, e.g. the HTTP 404 of the data host -
+    if (isempty(error.message) == false)
+        print(io, ": $(error.message)");
+    end
+
     return nothing;
 end
 
