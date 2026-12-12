@@ -53,6 +53,9 @@ const _GKG_EXTRAS_COLUMN = 27;            # Extras, which holds the title of the
 # the title of the page, inside the Extras column -
 const _GKG_PAGE_TITLE = r"<PAGE_TITLE>(.*?)</PAGE_TITLE>";
 
+# the keys of config/filters.toml -
+const _FILTER_KEYS = ["keywords", "themes"];
+
 """
     _clean_search_text(text::AbstractString) -> String
 
@@ -178,7 +181,9 @@ is the hash of the same bytes that the filters keep in `source`.
 
 A keyword with no letter and no digit is dropped, because such a keyword
 matches almost any text. A theme that is empty is dropped, because an empty
-theme matches a row with no theme.
+theme matches a row with no theme. A key that is not `keywords` or `themes` is
+an error, because a misspelled key, e.g. `keyword`, would leave its filter
+empty without a word.
 
 ### Arguments
 - `path::AbstractString`: the path of the filter file, a TOML file with the keys `keywords` and `themes`. Each key is optional, and each holds a list of strings.
@@ -187,7 +192,7 @@ theme matches a row with no theme.
 - `GdeltFilters`: the filters.
 
 ### Throws
-- `ArgumentError`: when the file is not TOML, when `keywords` or `themes` is not a list of strings, or when no keyword and no theme is left to search for. The message names `path`.
+- `ArgumentError`: when the file is not TOML, when the file holds a key that is not `keywords` or `themes`, when `keywords` or `themes` is not a list of strings, or when no keyword and no theme is left to search for. The message names `path`.
 """
 function _load_filters(path::AbstractString)::GdeltFilters
 
@@ -198,6 +203,15 @@ function _load_filters(path::AbstractString)::GdeltFilters
     if (isa(config, TOML.ParserError) == true)
         throw(ArgumentError("The filter file $(path) cannot be used: the file is not valid TOML. " *
             sprint(showerror, config)));
+    end
+
+    # a key that is not a filter is most often a filter that was misspelled, and the
+    # recorder would save no row for it without a word -
+    for key ∈ sort(collect(keys(config)))
+        if (in(key, _FILTER_KEYS) == false)
+            throw(ArgumentError("The filter file $(path) cannot be used: the file holds the key `$(key)`, " *
+                "which is not a filter. The filters are $(join(_FILTER_KEYS, ", "))."));
+        end
     end
 
     # the keywords, as words -

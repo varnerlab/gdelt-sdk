@@ -71,7 +71,7 @@ function _write_heartbeat!(data_dir::AbstractString, fields::Dict{String,Any})::
     end
 
     try
-        _write_atomic(_heartbeat_path(data_dir), _toml_text(beat));
+        _write_atomic(_heartbeat_path(data_dir), _toml_text(beat); sync = false);
     catch exception
         println("Could not write the heartbeat: ", sprint(showerror, exception));
     end

@@ -25,7 +25,6 @@
 # =============================================================================
 using GdeltSDK
 using Dates
-import TOML
 
 const _PATH_TO_ROOT = dirname(dirname(@__FILE__));
 
@@ -49,23 +48,8 @@ function data_folder(root::String, arguments::Vector{String})::String
         return abspath(arguments[1]);
     end
 
-    path = joinpath(root, "config", "settings.toml");
-    if (isfile(path) == false)
-        return joinpath(root, "data");
-    end
-
-    settings = TOML.tryparsefile(path);
-    if (isa(settings, TOML.ParserError) == true)
-        throw(ArgumentError("The settings file $(path) is not valid TOML. " * sprint(showerror, settings)));
-    end
-
-    folder = get(settings, "data_dir", "data");
-    if (isa(folder, AbstractString) == false || isempty(strip(folder)) == true)
-        throw(ArgumentError("The settings file $(path) holds $(repr(folder)) under data_dir, " *
-            "and data_dir must be the path of a folder."));
-    end
-
-    return abspath(root, folder);
+    # the function of the package that the recorder uses for the heartbeat of a halt -
+    return GdeltSDK._settings_data_dir(root);
 end
 
 """

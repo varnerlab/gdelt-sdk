@@ -20,14 +20,23 @@
 # batch, after a wait that doubles from 30 seconds up to 5 minutes. What the
 # recorder does about a failure depends on the kind of failure:
 #
-#   no answer, HTTP 429, HTTP 500+   GDELT or the internet is down. The recorder
-#                                    waits and tries again, for as long as it takes.
+#   no answer, or an HTTP status     GDELT, the internet, or a proxy on the way is
+#   other than 404 and 410, e.g.     down or refuses the request. The answer says
+#   429, 503, or 403                 nothing about the batch. The recorder waits and
+#                                    tries again, for as long as it takes.
+#   a list of the newest files       The recorder waits and tries again. A list is
+#   that cannot be right             refused when it names no GKG zip with a size and
+#                                    a hash, or a batch more than 2 hours after the
+#                                    clock of this computer.
 #   HTTP 404 for a batch of the      GDELT's list can name a batch before GDELT has
 #   last 6 hours                     the file. The recorder waits and tries again.
 #   HTTP 404 for an older batch      GDELT does not have the batch. After 2 cycles
-#                                    the recorder gives up on the batch.
-#   a bad zip, a wrong hash,         After 8 cycles the recorder gives up on the batch.
-#   any other HTTP status
+#   that GDELT's list has moved      in a row the recorder gives up on the batch.
+#   past
+#   HTTP 404 for an older batch      After 8 cycles the recorder gives up on the batch.
+#   that is the newest of GDELT's
+#   list, HTTP 410, a bad zip, a
+#   wrong hash, a zip with no rows
 #   a disk that is nearly full,      The recorder halts: a person has to fix the
 #   a changed GKG format             cause (see GdeltRecorderHalt in Storage.jl).
 #
@@ -92,10 +101,11 @@ The progress of the current run, which [`record!`](@ref) resets when a run start
 
 The state of the run:
 - `running::Bool`: `true` while `record!` or `record_once!` runs.
-- `stop_requested::Bool`: `true` after [`stop!`](@ref).
+- `stop_requested::Bool`: `true` after [`stop!`](@ref), until the run that the stop ends is over.
 - `warned_checkpoint::Bool`: whether this run has logged that the checkpoint is later than GDELT's newest batch.
 - `exit_hook_set::Bool`: whether [`record!`](@ref) has registered the function that ends a run when the Julia process exits.
 - `exiting::Bool`: `true` once that function has ended a run. The Julia process is on its way out, and the recorder writes nothing more.
+- `exit_process::Bool`: whether that function also ends the Julia process. A run has the value of the `exit_process` argument of [`record!`](@ref), and the value is `false` when no run goes on.
 - `lock::Union{Nothing,Pidfile.LockMonitor}`: the lock of the data folder, while the recorder holds the lock.
 - `beat_timer::Union{Nothing,Timer}`: the timer of the heartbeat, which fires every `heartbeat_seconds` while a run goes on.
 - `beat_task::Union{Nothing,Task}`: the task that rewrites the heartbeat each time the timer fires.
@@ -143,6 +153,7 @@ mutable struct GdeltRecorder
     warned_checkpoint::Bool
     exit_hook_set::Bool
     exiting::Bool
+    exit_process::Bool
     lock::Union{Nothing,Pidfile.LockMonitor}
     beat_timer::Union{Nothing,Timer}
     beat_task::Union{Nothing,Task}
@@ -167,7 +178,7 @@ mutable struct GdeltRecorder
         return new(client, root, settings, filters,
             nothing, nothing, 0, 0, 0, 0, 0, 0, 0, 0, "new", now(UTC), time(), time(), time(), nothing,
             Dict{String,Int}(), Dict{String,Int}(), Dict{String,Tuple{Int,String}}(),
-            false, false, false, false, false, nothing, nothing, nothing, ReentrantLock(),
+            false, false, false, false, false, false, nothing, nothing, nothing, ReentrantLock(),
             _HEARTBEAT_SECONDS, _WAIT_STEP_SECONDS, sleep, _utc_now, _free_bytes);
     end
 end
@@ -197,13 +208,21 @@ const _FIRST_RETRY_SECONDS = 30.0;
 const _LONGEST_RETRY_SECONDS = 300.0;
 
 # the cycles after which the recorder gives up on a batch: for a bad download,
-# and for an older batch that GDELT does not have (HTTP 404) -
+# and, in a row, for an older batch that GDELT does not have (HTTP 404) -
 const _MAX_PROBLEM_CYCLES = 8;
 const _MAX_NOT_FOUND_CYCLES = 2;
 
 # GDELT's list can name a batch before GDELT has the file. For this long after
 # the time of a batch, HTTP 404 means that the batch is late, in seconds -
 const _LATE_BATCH_SECONDS = 6 * 3600.0;
+
+# GDELT names a batch by the end of its 15 minutes, and publishes the batch some
+# minutes later. A list that names a batch more than this long after the clock
+# of the recorder cannot be right, in seconds -
+const _LIST_AHEAD_SECONDS = 2 * 3600.0;
+
+# an MD5 hash as GDELT's list writes it: 32 hexadecimal digits -
+const _MD5_TEXT = r"^[0-9a-fA-F]{32}$";
 
 # the keys of config/settings.toml -
 const _SETTINGS_KEYS = ["data_dir", "poll_seconds", "max_catchup_batches", "warn_free_gb", "stop_free_gb"];
@@ -234,6 +253,64 @@ The data folder of a root folder whose settings do not name one: `data` under `r
 """
 function _default_data_dir(root::AbstractString)::String
     return joinpath(root, "data");
+end
+
+"""
+    _settings_data_dir(root::AbstractString) -> String
+
+The data folder of the root folder `root`: the `data_dir` of
+`config/settings.toml` under `root`, or `data` under `root` when `root` has no
+settings file or the settings file holds no `data_dir`. A relative `data_dir`
+starts at `root`.
+
+Only the key `data_dir` is read, so the function also gives the data folder of
+a settings file whose other keys cannot be used. The recorder writes the
+heartbeat of a halt for such a file to this data folder, and the script
+`scripts/watchdog.jl` reads the heartbeat of this data folder. Both call this
+function, so that the watchdog reads where the recorder writes.
+
+### Throws
+- `ArgumentError`: when the settings file is not TOML, or its `data_dir` is not the path of a folder. The message names the settings file.
+"""
+function _settings_data_dir(root::AbstractString)::String
+
+    path = joinpath(root, "config", "settings.toml");
+    if (isfile(path) == false)
+        return _default_data_dir(root);
+    end
+
+    settings = TOML.tryparsefile(path);
+    if (isa(settings, TOML.ParserError) == true)
+        throw(ArgumentError("The settings file $(path) is not valid TOML. " * sprint(showerror, settings)));
+    end
+
+    folder = get(settings, "data_dir", "data");
+    if (isa(folder, AbstractString) == false || isempty(strip(folder)) == true)
+        throw(ArgumentError("The settings file $(path) holds $(repr(folder)) under data_dir, " *
+            "and data_dir must be the path of a folder."));
+    end
+
+    return abspath(root, folder);
+end
+
+"""
+    _halt_data_dir(root::AbstractString) -> String
+
+Where the heartbeat of a halt goes when the settings file of `root` cannot be
+used: the data folder that the settings file names, or `data` under `root`
+when no data folder can be read from the settings file.
+"""
+function _halt_data_dir(root::AbstractString)::String
+
+    try
+        return _settings_data_dir(root);
+    catch exception
+        if (isa(exception, ArgumentError) == false)
+            rethrow();
+        end
+    end
+
+    return _default_data_dir(root);
 end
 
 """
@@ -338,7 +415,7 @@ function _load_settings(path::AbstractString, root::AbstractString)::GdeltRecord
 end
 
 """
-    _halt_before_start!(data_dir::AbstractString, reason::AbstractString)
+    _halt_before_start!(data_dir::AbstractString, reason::AbstractString) -> Union{}
 
 Halt a recorder that could not be made, and leave the halt where the watchdog
 finds it: the `halted` heartbeat is written to `data_dir`. Without this
@@ -348,10 +425,13 @@ which may say `finished`.
 The heartbeat is not written when a recorder that runs holds `data_dir`,
 because the heartbeat belongs to that recorder.
 
+### Returns
+- `Union{}`: nothing, because the function always throws.
+
 ### Throws
 - `GdeltRecorderHalt`: always, with `reason`.
 """
-function _halt_before_start!(data_dir::AbstractString, reason::AbstractString)
+function _halt_before_start!(data_dir::AbstractString, reason::AbstractString)::Union{}
 
     held = false;
     if (isfile(_lock_path(data_dir)) == true)
@@ -562,6 +642,11 @@ function _publish_heartbeat!(recorder::GdeltRecorder, state::String;
 
     lock(recorder.beat_lock);
     try
+
+        # taking the lock can wait, and the exit function can run during that wait -
+        if (recorder.exiting == true)
+            return nothing;
+        end
         recorder.state = state;
         _write_heartbeat!(recorder.settings.data_dir, _heartbeat_fields(recorder, state, reason));
     finally
@@ -657,9 +742,16 @@ list: its file name (`name`), its size in bytes (`size`), and its MD5 hash
 (`md5`). The address that the list gives is not used: the recorder requests a
 zip from the data host of its client.
 
+The recorder moves its checkpoint up to the batch of the list, so a list that
+cannot be right is refused. A line of the list is used only when its size is
+above `0` and its hash is 32 hexadecimal digits. A batch whose time is more
+than 2 hours after the clock of the recorder is refused, because the recorder
+would otherwise write the batches up to that time down as missing, or ask for
+them until that time comes.
+
 ### Throws
 - `GdeltError`: when the request for the list fails.
-- `_GdeltBatchProblem`: when the list names no English GKG zip.
+- `_GdeltBatchProblem`: when the list names no English GKG zip with such a size and such a hash, or names a batch more than 2 hours after the clock of the recorder.
 """
 function _latest_gkg(recorder::GdeltRecorder)::NamedTuple
 
@@ -670,14 +762,26 @@ function _latest_gkg(recorder::GdeltRecorder)::NamedTuple
         name = table[index, "name"];
         bytes = table[index, "size"];
         hash = table[index, "md5"];
-        if (isnothing(_batch_time(name)) == true || ismissing(bytes) == true || ismissing(hash) == true)
+        batch_time = _batch_time(name);
+        if (isnothing(batch_time) == true || ismissing(bytes) == true || ismissing(hash) == true)
             continue;
+        end
+        if (bytes <= 0 || occursin(_MD5_TEXT, hash) == false)
+            continue;
+        end
+
+        ahead_seconds = div(batch_time - recorder.clock(), Millisecond(1)) / 1000.0;
+        if (ahead_seconds > _LIST_AHEAD_SECONDS)
+            throw(_GdeltBatchProblem("lastupdate.txt", "GDELT's list of the newest files names the batch $(name), " *
+                "whose time is more than 2 hours after the clock of this computer, " *
+                "$(_utc_text(recorder.clock())). Check the clock of this computer"));
         end
 
         return (name = String(name), size = Int(bytes), md5 = String(hash));
     end
 
-    throw(_GdeltBatchProblem("lastupdate.txt", "GDELT's list of the newest files names no English GKG zip"));
+    throw(_GdeltBatchProblem("lastupdate.txt", "GDELT's list of the newest files names no English GKG zip " *
+        "with a size above 0 and an MD5 hash of 32 hexadecimal digits"));
 end
 
 """
@@ -793,6 +897,13 @@ function _record_batch!(recorder::GdeltRecorder, name::AbstractString)::Nothing
     end
 
     zipbytes, verified, downloaded_at = _fetch_batch(recorder, name);
+
+    # the exit function ran while the download was on its way: the run has
+    # ended, the last heartbeat is written, and nothing more is saved -
+    if (recorder.exiting == true)
+        _wait_for_exit();
+    end
+
     result = _store_batch!(zipbytes, name, recorder.filters, data_dir;
         downloaded_at = downloaded_at, md5_verified = verified);
 
@@ -833,21 +944,28 @@ function _give_up!(recorder::GdeltRecorder, name::AbstractString, reason::Abstra
 end
 
 """
-    _is_outage(exception) -> Bool
+    _is_about_batch(exception) -> Bool
 
-Whether `exception` says that GDELT or the internet is down: a request with no
-answer, HTTP `429`, or an HTTP status of `500` or above. An outage says nothing
-about the batch that was requested, so an outage never counts toward giving up
-on a batch.
+Whether the failure `exception` says something about the batch that was
+requested: a download that is bad (a zip that cannot be read, a zip with no
+rows, a size or a hash that differs from GDELT's list), or the HTTP status
+`404` or `410`, with which GDELT says that it does not have the file.
+
+Every other failed request says nothing about the batch: a request with no
+answer, HTTP `429`, an HTTP status of `500` or above, and a status such as
+`401`, `403`, or `407`, which a proxy or a network sign-in page on the way to
+GDELT sends. Such a failure never counts toward giving up on a batch.
 """
-function _is_outage(exception)::Bool
+function _is_about_batch(exception)::Bool
 
+    if (isa(exception, _GdeltBatchProblem) == true)
+        return true;
+    end
     if (isa(exception, GdeltError) == false)
         return false;
     end
 
-    status = exception.status;
-    return (isnothing(status) == true || status == 429 || status >= 500);
+    return (exception.status == 404 || exception.status == 410);
 end
 
 """
@@ -878,12 +996,13 @@ HTTP `404` for a batch whose time is less than 6 hours before the clock of the
 recorder counts against nothing. GDELT's list can name a batch before GDELT
 has the file, so the batch is late, and the next cycle asks for the batch again.
 
-Any other failure that is about the batch, and not about the network, counts
-against the batch. HTTP `404` for a batch that is not the newest batch of
+Any other failure that is about the batch counts against the batch (see
+`_is_about_batch`). HTTP `404` for a batch that is not the newest batch of
 GDELT's list counts toward the limit of 2 cycles in a row: GDELT does not have
 the batch. Any other failure about the batch counts toward the limit of 8
 cycles. At its limit the recorder gives up on the batch, and this function
-returns, so that the cycle goes on to the next batch.
+returns, so that the cycle goes on to the next batch. A failure that is not
+about the batch, e.g. HTTP `503` or HTTP `403`, is not counted.
 
 ### Throws
 - The exception of the failure, when the recorder has not given up on the batch. The cycle ends, and the next cycle starts again at this batch.
@@ -909,9 +1028,7 @@ function _try_batch!(recorder::GdeltRecorder, name::AbstractString, newest::Abst
         end
 
         # only a failure about the batch is counted -
-        about_batch = (isa(exception, _GdeltBatchProblem) == true ||
-            (isa(exception, GdeltError) == true && _is_outage(exception) == false));
-        if (about_batch == false)
+        if (_is_about_batch(exception) == false)
             rethrow();
         end
 
@@ -1278,6 +1395,14 @@ release the lock of the data folder: releasing the lock closes a timer, and
 closing a timer waits. Julia releases the lock itself, and removes the lock
 file, when it clears up at the end of the process.
 
+For a recorder whose run was started with `exit_process = true`, as
+`scripts/record.jl` starts it, the function does not leave the end of the
+process to Julia. After the heartbeat and the log line, the function removes
+the lock file, and ends the process with the exit code `0`, with the `_exit`
+function of the C library. No other `atexit` function runs after that. The
+reason is Julia 1.10, which can wait forever in its own exit after a signal:
+the process then stays, and the lock file stays with it.
+
 The function must also need no compiling when Julia calls it, so
 [`record!`](@ref) compiles the function when it registers the function. A
 signal can stop Julia in the middle of compiling other code, and an exit
@@ -1285,13 +1410,14 @@ function that needs the compiler at that moment waits for it forever. Julia
 itself can wait that way after this function has returned, when the signal
 arrives while Julia compiles, which happens in the first seconds of a run. The
 last heartbeat already says `stopped` then, and the process stays until it is
-killed with `kill -9`.
+killed with `kill -9`. A run with `exit_process = true` does not get that far.
 
-The function also sets `recorder.exiting`. Julia then closes every timer and
-every connection on its way out, and the tasks that wait for them wake up with
-an error. The record loop wakes up that way too, sees `recorder.exiting`, and
-calls `_wait_for_exit`, so that the error is not recorded as a crash or as an
-outage of GDELT.
+The function sets `recorder.exiting` before it writes, so that no other task
+writes a heartbeat after the heartbeat of the stopped run. Julia then closes
+every timer and every connection on its way out, and the tasks that wait for
+them wake up with an error. The record loop wakes up that way too, sees
+`recorder.exiting`, and calls `_wait_for_exit`, so that the error is not
+recorded as a crash or as an outage of GDELT.
 
 Does nothing for a recorder that does not run, which is the case on every exit
 after [`record!`](@ref) has returned.
@@ -1302,31 +1428,44 @@ function _stop_at_exit!(recorder::GdeltRecorder)::Nothing
         return nothing;
     end
 
+    # the record loop and the heartbeat task write nothing from here on: the
+    # heartbeat of this function is the last heartbeat, and the line that
+    # follows the heartbeat is the last line of the log -
+    recorder.exiting = true;
     recorder.running = false;
     recorder.stop_requested = true;
     recorder.state = "stopped";
 
     data_dir = recorder.settings.data_dir;
     _write_heartbeat!(data_dir, _heartbeat_fields(recorder, "stopped", nothing));
-
-    # the record loop writes nothing from here on: this heartbeat is the last
-    # heartbeat, and the line that follows is the last line of the log -
-    recorder.exiting = true;
     _append_line(joinpath(data_dir, "logs", "recorder.log"),
         "$(_utc_text(now(UTC))) INFO Stopped: the Julia process is exiting. $(_report(recorder))");
+
+    # a script whose only job is the recorder: give the data folder back, and
+    # end the process here, with the exit code 0 -
+    if (recorder.exit_process == true)
+        try
+            rm(_lock_path(data_dir); force = true);
+        catch
+        end
+        ccall(:_exit, Cvoid, (Cint,), 0);
+    end
 
     return nothing;
 end
 
 """
-    _wait_for_exit()
+    _wait_for_exit() -> Union{}
 
 Stop the task that calls this function, for good. The record loop calls this
 function when it wakes up in a Julia process that is exiting: the run has
 ended, `_stop_at_exit!` has written the last heartbeat, and Julia ends the
-process as soon as its own exit is done. The function never returns.
+process as soon as its own exit is done.
+
+### Returns
+- `Union{}`: nothing, because the function never returns.
 """
-function _wait_for_exit()
+function _wait_for_exit()::Union{}
 
     # a condition that nothing ever notifies -
     while (true)
@@ -1380,7 +1519,7 @@ GDELT, and writes no file when both files can be used.
 - `GdeltRecorder`: the recorder, ready to pass to [`record!`](@ref) or to [`record_once!`](@ref).
 
 ### Throws
-- `GdeltRecorderHalt`: when a file is missing or cannot be used. The reason names the file and the key. The halt is also written as the `halted` heartbeat, to the data folder of the settings, or to `data` under `root` when the settings cannot be read, so that the watchdog reports the halt.
+- `GdeltRecorderHalt`: when a file is missing or cannot be used. The reason names the file and the key. The halt is also written as the `halted` heartbeat, to the data folder that the settings file names under `data_dir`, or to `data` under `root` when the settings file names no data folder that can be read, so that the watchdog reports the halt.
 
 ### Example
 ```julia
@@ -1393,7 +1532,8 @@ function connect_recorder(root::AbstractString;
 
     root = abspath(root);
 
-    # the settings. Without settings, the default data folder gets the halt -
+    # the settings. The halt for a setting that cannot be used goes to the data
+    # folder that the settings file names, which is where the watchdog reads -
     settings = nothing;
     try
         settings = _load_settings(joinpath(root, "config", "settings.toml"), root);
@@ -1401,7 +1541,7 @@ function connect_recorder(root::AbstractString;
         if (isa(exception, GdeltRecorderHalt) == false)
             rethrow();
         end
-        _halt_before_start!(_default_data_dir(root), exception.reason);
+        _halt_before_start!(_halt_data_dir(root), exception.reason);
     end
 
     # the filters -
@@ -1423,7 +1563,8 @@ function connect_recorder(root::AbstractString;
 end
 
 """
-    record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} = nothing) -> GdeltRecorder
+    record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} = nothing,
+        exit_process::Bool = false) -> GdeltRecorder
 
 Record GDELT GKG batches until the recorder is stopped, or for `duration_seconds`.
 This call blocks. Each cycle reads GDELT's list of the newest files and records
@@ -1436,21 +1577,22 @@ run ends. While the run goes on, the heartbeat is rewritten every 15 seconds.
 A run ends in one of six ways:
 
 - The time of a timed run is up. The method returns, and the last heartbeat says `finished`.
-- [`stop!`](@ref) is called from another task. The method returns after the batch in progress, and the last heartbeat says `stopped`.
+- [`stop!`](@ref) is called from another task. The method returns after the batch in progress, and the last heartbeat says `stopped`. A stop that was asked for before the run started ends the run before its first cycle.
 - The run is interrupted by Control+C in the REPL. The method returns, at once or after the batch in progress, and the last heartbeat says `stopped`.
-- The Julia process exits, which is what Control+C and `kill` do to a script. The method does not return. A function that the method registered with `atexit` writes the last heartbeat, which says `stopped`, and Julia releases the lock at the end of the process.
+- The Julia process exits, which is what Control+C and `kill` do to a script. The method does not return. A function that the method registered with `atexit` writes the last heartbeat, which says `stopped`, and Julia releases the lock at the end of the process. With `exit_process = true`, that function also removes the lock file and ends the process itself.
 - The recorder halts, e.g. on a disk that is nearly full. The method throws a [`GdeltRecorderHalt`](@ref), and the last heartbeat says `halted`, with the reason.
 - An unexpected error. The method throws the error, and the last heartbeat says `crashed`, with the error.
 
 ### Arguments
 - `recorder::GdeltRecorder`: the recorder, from [`connect_recorder`](@ref).
 - `duration_seconds::Union{Nothing,Real}`: how long to record, in seconds. The default, `nothing`, records until the recorder is stopped. The time is checked before each batch and before each cycle, so a run ends after the batch in progress.
+- `exit_process::Bool`: what happens when the Julia process exits during the run. The value `true` is for a script whose only job is the recorder, as `scripts/record.jl`: the function that writes the last heartbeat then also removes the lock file and ends the process at once, with the exit code `0`, and no other `atexit` function of the process runs. Julia 1.10 can otherwise wait forever in its own exit after Control+C or `kill`. The default, `false`, leaves the end of the process to Julia.
 
 ### Returns
 - `GdeltRecorder`: the recorder, whose fields hold the counters of the run.
 
 ### Throws
-- `GdeltRecorderHalt`: when another recorder holds the data folder (no file is written then, because the data folder belongs to that recorder), when the disk is nearly full, when the checkpoint is damaged, or when GDELT changed the format of the GKG file.
+- `GdeltRecorderHalt`: when another recorder holds the data folder (no file is written then, because the data folder belongs to that recorder, and the `retry` field of the halt is `true`), when the disk is nearly full, when the checkpoint is damaged, or when GDELT changed the format of the GKG file.
 - `ArgumentError`: when the recorder already runs, or `duration_seconds` is negative or not a finite number.
 
 ### Example
@@ -1459,7 +1601,8 @@ recorder = connect_recorder(pwd());
 record!(recorder);
 ```
 """
-function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} = nothing)::GdeltRecorder
+function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} = nothing,
+    exit_process::Bool = false)::GdeltRecorder
 
     if (recorder.running == true)
         throw(ArgumentError("record!: this recorder already runs"));
@@ -1475,7 +1618,7 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
     # its heartbeat and its log, belongs to the recorder that holds the lock -
     recorder.lock = _claim_lock!(data_dir);
     recorder.running = true;
-    recorder.stop_requested = false;
+    recorder.exit_process = exit_process;
 
     # Control+C and kill end a Julia script without an exception. The exit
     # function then writes the heartbeat of a stopped run. The exit function
@@ -1535,6 +1678,7 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
 
         # the heartbeat task ends with its timer -
         recorder.running = false;
+        recorder.exit_process = false;
         if (isnothing(recorder.beat_timer) == false)
             close(recorder.beat_timer);
             recorder.beat_timer = nothing;
@@ -1545,6 +1689,10 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
             _release_lock!(recorder.lock);
             recorder.lock = nothing;
         end
+
+        # a stop ends one run. The request is cleared here, and not when a run
+        # starts: stop! can be called before the task of this method starts -
+        recorder.stop_requested = false;
     end
 
     return recorder;
@@ -1631,8 +1779,12 @@ end
 
 Ask a recorder that runs in another task to stop. The [`record!`](@ref) method
 returns after the batch in progress, or within about a second when the
-recorder waits between two cycles. Stopping a recorder that does not run does
-nothing: the next `record!` starts fresh.
+recorder waits between two cycles.
+
+A stop ends one run. A stop that is asked for before a run has started, as in
+the example, where the task of `record!` has not run yet when `stop!` is
+called, ends that run before its first cycle: the run makes no request, and
+its last heartbeat says `stopped`. The run after it records as usual.
 
 ### Example
 ```julia

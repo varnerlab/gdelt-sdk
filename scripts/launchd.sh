@@ -24,12 +24,18 @@
 # - The two jobs belong to this user ("LaunchAgents"). They start when this
 #   user logs in, not when the Mac is switched on. Turn on automatic login if
 #   the Mac has to record after a restart with nobody present.
-# - The recorder exits with code 0 when it halts: a disk that is nearly full,
-#   settings or filters that cannot be used, a changed format of the GKG file,
-#   or another recorder on the same data folder. launchd does not start the
+# - The recorder exits with code 0 when it halts on a problem that a person has
+#   to fix: a disk that is nearly full, settings or filters that cannot be
+#   used, or a changed format of the GKG file. launchd does not start the
 #   recorder again then, and the watchdog reports the halt. After a crash, exit
 #   code 1, launchd starts the recorder again after at least 30 seconds.
-# - Stop a recorder that you started by hand before you install the jobs.
+# - The recorder exits with code 75 when another recorder holds the data
+#   folder, e.g. a recorder that you started by hand. launchd then starts the
+#   recorder again every 30 seconds, until the other recorder has ended. Stop a
+#   recorder that you started by hand before you install the jobs.
+# - The recorder exits with code 0 when it is ended with kill, as a stopped
+#   run, and launchd does not start the recorder again before the next login.
+#   To start the recorder again, run: bash scripts/launchd.sh install
 # - The JULIA environment variable names the julia program to use. Without it,
 #   the script uses the julia on the PATH.
 # =============================================================================

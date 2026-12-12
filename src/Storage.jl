@@ -13,7 +13,7 @@
 #   state/last_batch.txt                      the checkpoint: the newest batch that
 #                                             is finished
 #   state/missing_batches.txt                 the batches that the recorder gave up on
-#   state/heartbeat.toml                      rewritten every few seconds; the
+#   state/heartbeat.toml                      rewritten every 15 seconds; the
 #                                             watchdog reads it (see Watchdog.jl)
 #   state/recorder.pid                        the lock: one recorder per data folder
 #   logs/recorder.log                         what the recorder did
@@ -31,19 +31,36 @@
 """
     struct GdeltRecorderHalt <: Exception
 
-The error that ends a recorder when starting the recorder again cannot help: a
-disk that is nearly full, a settings file or a filter file that cannot be used,
-a damaged checkpoint, a GKG file whose format changed, or another recorder that
-already holds the data folder. A person has to fix the cause.
+The error that ends a recorder when starting the recorder again at once cannot
+help: a disk that is nearly full, a settings file or a filter file that cannot
+be used, a damaged checkpoint, a GKG file whose format changed, or another
+recorder that already holds the data folder.
 
-The script `scripts/record.jl` ends with the exit code `0` after this error, so
-that a service that restarts the recorder after a crash does not restart it.
+A person has to fix the cause of every halt but one. A data folder that another
+recorder holds is free again when that recorder ends, so the halt for a held
+data folder has `retry` set to `true`.
+
+The script `scripts/record.jl` ends with the exit code `0` after a halt that a
+person has to fix, so that a service that restarts the recorder after a crash
+does not restart it. After a halt with `retry`, the script ends with the exit
+code `75`, and the service starts the recorder again.
 
 ### Fields
 - `reason::String`: what stopped the recorder, and what to fix.
+- `retry::Bool`: whether a later start of the recorder can work with nothing fixed.
 """
 struct GdeltRecorderHalt <: Exception
     reason::String
+    retry::Bool
+end
+
+"""
+    GdeltRecorderHalt(reason::AbstractString) -> GdeltRecorderHalt
+
+A halt that a person has to fix: the `retry` field is `false`.
+"""
+function GdeltRecorderHalt(reason::AbstractString)::GdeltRecorderHalt
+    return GdeltRecorderHalt(String(reason), false);
 end
 
 """
@@ -202,20 +219,37 @@ end
 
 # === WRITING A FILE BELOW HERE =============================================== #
 """
-    _write_atomic(path::AbstractString, content::Union{Vector{UInt8},AbstractString}) -> Nothing
+    _write_atomic(path::AbstractString, content::Union{Vector{UInt8},AbstractString}; sync::Bool = true) -> Nothing
 
 Save `content` as the file `path`: write the content under the temporary name
 `path * ".part"`, then rename the temporary file to `path`. The rename replaces
 an existing file in one step, so a reader of `path` sees the old content or the
 new content, and `path` never goes missing. Makes the folder of `path` when the
 folder does not exist.
+
+With `sync = true`, the operating system is asked to write the content to the
+disk before the rename. Without that request, a power cut soon after the rename
+can leave a file with the new name and no content. The heartbeat is written
+with `sync = false`: the heartbeat is rewritten every 15 seconds, and a
+heartbeat that is lost in a power cut is replaced at the next start. On Windows
+the request is not made.
 """
-function _write_atomic(path::AbstractString, content::Union{Vector{UInt8},AbstractString})::Nothing
+function _write_atomic(path::AbstractString, content::Union{Vector{UInt8},AbstractString};
+    sync::Bool = true)::Nothing
 
     mkpath(dirname(path));
 
     temporary = path * ".part";
-    write(temporary, content);
+    file = open(temporary, "w");
+    try
+        write(file, content);
+        flush(file);
+        if (sync == true && Sys.iswindows() == false)
+            ccall(:fsync, Cint, (Cint,), fd(file));
+        end
+    finally
+        close(file);
+    end
     Base.Filesystem.rename(temporary, path);
 
     return nothing;
@@ -331,24 +365,48 @@ end
 """
     _is_complete(data_dir::AbstractString, filters::GdeltFilters, name::AbstractString) -> Bool
 
-Whether the batch `name` is complete for the version of `filters`: the gzip of
-its matching rows exists, and its description exists and is TOML with at least
-one key. A description alone does not make a batch complete, because the gzip
-can be lost while the description survives.
+Whether the batch `name` is complete for the version of `filters`. A batch is
+complete when all of this holds:
+
+- The description of the batch exists, is TOML, and names the batch under `source_file`.
+- The gzip of the matching rows exists and can be read to its end.
+- The gzip holds as many rows as the description gives under `matched_rows`.
+
+A description alone does not make a batch complete, because the gzip can be
+lost, emptied, or cut short while the description survives, e.g. in a power
+cut. The backup of a batch that is not complete is kept, and the recorder
+saves the batch again.
 """
 function _is_complete(data_dir::AbstractString, filters::GdeltFilters, name::AbstractString)::Bool
 
+    matches = _matches_path(data_dir, filters, name);
     meta = _meta_path(data_dir, filters, name);
-    if (isfile(_matches_path(data_dir, filters, name)) == false || isfile(meta) == false)
+    if (isfile(matches) == false || isfile(meta) == false)
         return false;
     end
 
+    # the description is the description of this batch, and gives the number of rows -
     info = TOML.tryparsefile(meta);
     if (isa(info, TOML.ParserError) == true)
         return false;
     end
+    if (get(info, "source_file", nothing) != name)
+        return false;
+    end
+    matched_rows = get(info, "matched_rows", nothing);
+    if (isa(matched_rows, Integer) == false || isa(matched_rows, Bool) == true)
+        return false;
+    end
 
-    return (isempty(info) == false);
+    # the gzip can be read to its end. Each row ends with a line feed -
+    rows = UInt8[];
+    try
+        rows = transcode(GzipDecompressor, read(matches));
+    catch
+        return false;
+    end
+
+    return (count(==(UInt8('\n')), rows) == matched_rows);
 end
 
 """
@@ -382,15 +440,15 @@ end
     _store_batch!(zipbytes::Vector{UInt8}, name::AbstractString, filters::GdeltFilters, data_dir::AbstractString;
         downloaded_at::DateTime = now(UTC), md5_verified::Bool = false) -> NamedTuple
 
-Save one batch: keep the zip as a backup, filter the rows of its GKG file, and
+Save one batch: filter the rows of its GKG file, keep the zip as a backup, and
 write the matching rows and the description of the batch.
 
 The steps, in order. A failure at one step leaves the files of the earlier steps:
 
 1. A batch that is already complete for the version of `filters` is skipped.
 2. The GKG file is read from the zip. A zip that cannot be read is never written to disk.
-3. The zip is written to `raw_zips/`, unless the same bytes are already there. A backup that holds other bytes, e.g. a damaged zip, is replaced.
-4. The rows are filtered. A file with no rows, and a file whose rows all have the wrong number of columns, are errors, so that a change of the format cannot pass for "no matches".
+3. The rows are filtered. A file with no rows is an error, and its zip is not kept: a backup of the batch is removed, so that the next cycle downloads the zip again.
+4. The zip is written to `raw_zips/`, unless the same bytes are already there. A backup that holds other bytes, e.g. a damaged zip, is replaced. A file whose rows all have the wrong number of columns is an error after this step, so that a change of the format cannot pass for "no matches", and the zip is there for a person to look at.
 5. The matching rows are written as a gzip. A batch with no matching row gets a gzip that holds nothing.
 6. The description is written. The description is written last, because the description marks the batch as complete.
 
@@ -426,16 +484,17 @@ function _store_batch!(zipbytes::Vector{UInt8}, name::AbstractString, filters::G
     # step 2: read the GKG file, which checks the zip -
     data = _unzip_batch(name, zipbytes);
 
-    # step 3: keep the zip. The bytes just passed the check, so they replace a backup that differs -
+    # step 3: filter the rows. A zip with no rows is not kept, so that the next cycle asks GDELT again -
     backup = _backup_path(data_dir, name);
-    if (isfile(backup) == false || filesize(backup) != length(zipbytes) || read(backup) != zipbytes)
-        _write_atomic(backup, zipbytes);
-    end
-
-    # step 4: filter the rows -
     rows = _filter_rows(data, filters);
     if (rows.total == 0)
+        rm(backup; force = true);
         throw(_GdeltBatchProblem(String(name), "the GKG file holds no rows"));
+    end
+
+    # step 4: keep the zip. The bytes just passed the check, so they replace a backup that differs -
+    if (isfile(backup) == false || filesize(backup) != length(zipbytes) || read(backup) != zipbytes)
+        _write_atomic(backup, zipbytes);
     end
     if (rows.malformed == rows.total)
         throw(_GdeltFormatChanged("No readable rows in $(name): every row has the wrong number of " *
@@ -626,7 +685,7 @@ gone, e.g. after `kill -9` or a power cut, is replaced.
 - `Pidfile.LockMonitor`: the lock. Pass the lock to `_release_lock!`.
 
 ### Throws
-- `GdeltRecorderHalt`: when a process that runs holds the lock. The reason names the process id.
+- `GdeltRecorderHalt`: when a process that runs holds the lock. The reason names the process id, and the `retry` field of the halt is `true`, because the data folder is free again when that process ends.
 """
 function _claim_lock!(data_dir::AbstractString)::Pidfile.LockMonitor
 
@@ -655,7 +714,7 @@ function _claim_lock!(data_dir::AbstractString)::Pidfile.LockMonitor
     end
 
     throw(GdeltRecorderHalt("Another recorder already holds the data folder $(data_dir) " *
-        "(process $(pid), from the lock file $(path)). Stop that recorder first."));
+        "(process $(pid), from the lock file $(path)). Stop that recorder first.", true));
 end
 
 """

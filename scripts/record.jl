@@ -15,13 +15,10 @@
 #
 # To stop the recorder, press Control+C, or run kill with the process id that
 # the heartbeat file, state/heartbeat.toml in the data folder, holds under pid.
-# Both end the run as a stopped run: the last heartbeat says "stopped", and the
-# lock of the data folder is given back. Julia prints a few lines about the
-# signal on the way out. kill -9 ends the process at once: the last heartbeat
-# then still says that the recorder runs, and the next start replaces the lock.
-# A recorder that is stopped in its first seconds, while Julia compiles the
-# recorder, can write "stopped" and then stay as a process. End that process
-# with kill -9.
+# Both end the run as a stopped run: the last heartbeat says "stopped", the lock
+# of the data folder is given back, and the process ends with the exit code 0.
+# kill -9 ends the process at once: the last heartbeat then still says that the
+# recorder runs, and the next start replaces the lock.
 #
 # Two other scripts go with this one. The scripts/launchd.sh script makes macOS
 # start the recorder at login and start it again after a crash. The
@@ -32,8 +29,9 @@
 #         that starting again cannot fix, e.g. a disk that is nearly full. The
 #         reason of a halt is printed, and is in logs/recorder.log.
 #   1     the recorder crashed. The error is printed.
-#   130   the process was ended by Control+C, as the shell reports it.
-#   143   the process was ended by kill, as the shell reports it.
+#   75    another recorder holds the data folder. The reason is printed. A later
+#         start works when that recorder has ended, so launchd, which starts
+#         the recorder again after every exit code but 0, tries every 30 seconds.
 # =============================================================================
 using GdeltSDK
 
@@ -44,7 +42,8 @@ const _PATH_TO_ROOT = dirname(dirname(@__FILE__));
 
 Run the recorder of the root folder `root`, and return the exit code of the
 script. The function does not return when Control+C or `kill` ends the
-process: Julia then exits, and the recorder ends its run on the way out.
+process: the recorder then writes its last heartbeat, gives the data folder
+back, and ends the process with the exit code `0`.
 
 ### Arguments
 - `root::String`: the folder that holds `config/settings.toml` and `config/filters.toml`.
@@ -52,7 +51,7 @@ process: Julia then exits, and the recorder ends its run on the way out.
 - `client::GdeltClient`: the client that makes the requests to GDELT.
 
 ### Returns
-- `Int`: the exit code, which is `0` for a run that finished or was stopped and for a halt, and `1` for a crash.
+- `Int`: the exit code, which is `0` for a run that finished or was stopped and for a halt that a person has to fix, `75` for a data folder that another recorder holds, and `1` for a crash.
 """
 function main(root::String, arguments::Vector{String};
     client::GdeltClient = GdeltClient(retry_wait_seconds = [10.0, 10.0]))::Int
@@ -70,13 +69,18 @@ function main(root::String, arguments::Vector{String};
 
     try
         recorder = connect_recorder(root; client = client);
-        record!(recorder; duration_seconds = duration_seconds);
+        record!(recorder; duration_seconds = duration_seconds, exit_process = true);
     catch exception
 
         # a halt is a problem that starting again cannot fix. The exit code is 0,
-        # so that launchd does not start the recorder again and again -
+        # so that launchd does not start the recorder again and again. The one
+        # halt that a later start gets past is a data folder that another
+        # recorder holds: the exit code 75 makes launchd try again -
         if (isa(exception, GdeltRecorderHalt) == true)
             println("Halted: ", exception.reason);
+            if (exception.retry == true)
+                return 75;
+            end
             return 0;
         end
 
