@@ -2,7 +2,7 @@
 # GdeltSDK | the heartbeat of the recorder
 # =============================================================================
 # A recorder that dies leaves no message: its files stop growing. So the
-# recorder rewrites one small file, state/heartbeat.toml, every few seconds
+# recorder rewrites one small file, state/heartbeat.toml, every 15 seconds
 # for as long as the recorder runs, and a second program, the watchdog, reads
 # that file and reports a recorder that has died, halted, or crashed, or that
 # has saved no batch for too long.

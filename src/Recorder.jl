@@ -216,8 +216,9 @@ const _MAX_NOT_FOUND_CYCLES = 2;
 # the time of a batch, HTTP 404 means that the batch is late, in seconds -
 const _LATE_BATCH_SECONDS = 6 * 3600.0;
 
-# GDELT names a batch by the end of its 15 minutes, and publishes the batch some
-# minutes later. A list that names a batch more than this long after the clock
+# The time in the name of a batch can be after the clock of the computer that
+# downloads the batch: on 2026-11-28 a batch named 21:45:00 UTC was downloaded
+# at 21:34:31 UTC. A list that names a batch more than this long after the clock
 # of the recorder cannot be right, in seconds -
 const _LIST_AHEAD_SECONDS = 2 * 3600.0;
 

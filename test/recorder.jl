@@ -2198,7 +2198,7 @@ end
     @test occursin("20271101000000.gkg.csv.zip", log_of(dir)) == true
     @test occursin("after the clock of this computer", log_of(dir)) == true
 
-    # a batch two hours after the clock is taken: GDELT names a batch some minutes ahead of the time -
+    # a batch less than two hours after the clock is taken: the time in the name of a batch can be after the clock -
     dir = mktempdir();
     fake = FakeGdelt(["20261101030000"], "20261101030000");
     run = run_fake(dir, fake);

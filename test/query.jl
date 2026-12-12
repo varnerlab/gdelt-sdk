@@ -239,13 +239,23 @@ end
 # the table of each of the other modes of DOC 2.0: the fixture, and the columns
 # of the table, read from the fixture -
 const DOC_TABLES = [
+    (model = MyGdeltDocImageCollageEndpointModel, mode = "imagecollage", fixture = "doc_imagecollage.json",
+        columns = ["imageurl", "sourcearticleurl"]),
+    (model = MyGdeltDocImageCollageInfoEndpointModel, mode = "imagecollageinfo", fixture = "doc_imagecollageinfo.json",
+        columns = ["imageurl", "sourcearticleurl"]),
     (model = MyGdeltDocImageCollageShareEndpointModel, mode = "imagecollageshare", fixture = "doc_imagecollageshare.json",
         columns = ["imageurl", "sourcearticleurl"]),
+    (model = MyGdeltDocTimelineVolumeEndpointModel, mode = "timelinevol", fixture = "doc_timelinevol.json",
+        columns = ["series", "date", "value"]),
     (model = MyGdeltDocTimelineVolumeRawEndpointModel, mode = "timelinevolraw", fixture = "doc_timelinevolraw.json",
         columns = ["series", "date", "value", "norm"]),
     (model = MyGdeltDocTimelineVolumeInfoEndpointModel, mode = "timelinevolinfo", fixture = "doc_timelinevolinfo.json",
         columns = ["series", "date", "value", "toparts"]),
+    (model = MyGdeltDocTimelineToneEndpointModel, mode = "timelinetone", fixture = "doc_timelinetone.json",
+        columns = ["series", "date", "value"]),
     (model = MyGdeltDocTimelineLanguageEndpointModel, mode = "timelinelang", fixture = "doc_timelinelang.json",
+        columns = ["series", "date", "value"]),
+    (model = MyGdeltDocTimelineSourceCountryEndpointModel, mode = "timelinesourcecountry", fixture = "doc_timelinesourcecountry.json",
         columns = ["series", "date", "value"]),
     (model = MyGdeltDocToneChartEndpointModel, mode = "tonechart", fixture = "doc_tonechart.json",
         columns = ["bin", "count", "toparts"]),

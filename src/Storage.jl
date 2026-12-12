@@ -24,7 +24,8 @@
 # Two rules hold for every file of this list. A file is written under a
 # temporary name and then renamed, so a reader sees the old file or the new
 # file and never a half-written file. And a batch is complete only when its
-# gzip and its description both exist; the description is written last.
+# description names the batch and its gzip holds as many rows as the
+# description counts; the description is written last.
 # =============================================================================
 
 # --- TYPES BELOW HERE ----------------------------------------------------------------------------------------- #
