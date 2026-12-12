@@ -52,7 +52,7 @@ process: Julia then exits, and the recorder ends its run on the way out.
 - `client::GdeltClient`: the client that makes the requests to GDELT.
 
 ### Returns
-- `Int`: `0` for a run that finished or was stopped, and for a halt. `1` for a crash.
+- `Int`: the exit code, which is `0` for a run that finished or was stopped and for a halt, and `1` for a crash.
 """
 function main(root::String, arguments::Vector{String};
     client::GdeltClient = GdeltClient(retry_wait_seconds = [10.0, 10.0]))::Int
