@@ -1082,29 +1082,202 @@ end
         return 100e9;
     end
     recorder.free_space = slow_disk;
-    recorder.heartbeat_seconds = 0.05;
     recorder.running = true;
-    recorder.run_number = 1;
-    task = @async GdeltSDK._beat_loop(recorder, 1);
+    timer = Timer(0.05; interval = 0.05);
+    task = @async GdeltSDK._beat_loop(recorder, timer);
 
     # the last heartbeat of the record loop -
     GdeltSDK._publish_heartbeat!(recorder, "waiting");
     recorder.running = false;
     GdeltSDK._publish_heartbeat!(recorder, "stopped");
+    close(timer);
     wait(task);
     @test read_beat(dir)["state"] == "stopped"
     @test recorder.state == "stopped"
 
     # a heartbeat of the task carries the state of the moment it is written -
     recorder.running = true;
-    recorder.run_number = 2;
-    task = @async GdeltSDK._beat_loop(recorder, 2);
+    timer = Timer(0.05; interval = 0.05);
+    task = @async GdeltSDK._beat_loop(recorder, timer);
     GdeltSDK._publish_heartbeat!(recorder, "working");
     GdeltSDK._publish_heartbeat!(recorder, "waiting");
     sleep(1.0);
     @test read_beat(dir)["state"] == "waiting"
+
+    # Control+C arrives in whichever task waited last, and that can be the
+    # heartbeat task. The task asks the record loop to stop, and goes on -
+    @test recorder.stop_requested == false
+    schedule(task, InterruptException(); error = true);
+    sleep(0.5);
+    @test recorder.stop_requested == true
+    @test istaskdone(task) == false
+
+    # closing the timer ends the task -
     recorder.running = false;
+    close(timer);
     wait(task);
+    @test istaskfailed(task) == false
+end
+
+@testset "recorder: Control+C in the heartbeat task stops the run" begin
+
+    dir = mktempdir();
+    held = GdeltRecorder[];
+    function keep(recorder::GdeltRecorder)::Nothing
+        push!(held, recorder);
+        return nothing;
+    end
+    function interrupt_heartbeat_task(number::Int)::Nothing
+        if (number == 1)
+            schedule(held[1].beat_task, InterruptException(); error = true);
+            yield();
+        end
+        return nothing;
+    end
+    run = run_fake(dir, FakeGdelt(S[5:5], S[5]); pauses = 5, prepare = keep, on_pause = interrupt_heartbeat_task);
+
+    @test run.waits == [10.0]
+    @test read_beat(dir)["state"] == "stopped"
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+    @test istaskdone(run.recorder.beat_task) == true
+    @test istaskfailed(run.recorder.beat_task) == false
+end
+
+@testset "recorder: the Julia process exits while the recorder runs" begin
+
+    # kill ends a Julia process without an exception, and Julia calls the exit
+    # functions on the way out. A recorder that does not run has nothing to do there -
+    dir = mktempdir();
+    recorder = fake_recorder(dir, "http://127.0.0.1:1");
+    GdeltSDK._stop_at_exit!(recorder);
+    @test isfile(joinpath(dir, "state", "heartbeat.toml")) == false
+
+    # a recorder that runs writes the heartbeat of a stopped run -
+    recorder.lock = GdeltSDK._claim_lock!(dir);
+    recorder.running = true;
+    recorder.state = "working";
+
+    # the exit function must not wait. Julia runs it on top of the task that
+    # the signal interrupted, and a wait hands the process back to the record
+    # loop in the middle of the exit. A task that is ready to run shows a wait:
+    # the task runs as soon as the exit function lets go -
+    ran = Bool[];
+    function note_that_it_ran()::Nothing
+        push!(ran, true);
+        return nothing;
+    end
+    other = @async note_that_it_ran();
+    GdeltSDK._stop_at_exit!(recorder);
+    @test isempty(ran) == true
+    wait(other);
+
+    @test read_beat(dir)["state"] == "stopped"
+    @test recorder.running == false
+    @test recorder.stop_requested == true
+    @test occursin("INFO Stopped", log_of(dir)) == true
+
+    # from here on the recorder writes no heartbeat: the heartbeat of the stopped run stays the last -
+    @test recorder.exiting == true
+    GdeltSDK._publish_heartbeat!(recorder, "waiting");
+    @test read_beat(dir)["state"] == "stopped"
+
+    # the exit function leaves the lock alone: Julia closes the lock, and
+    # removes the lock file, at the end of the process. Here the test does it -
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == true
+    GdeltSDK._release_lock!(recorder.lock);
+    recorder.lock = nothing;
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+
+    # record! registers the exit function once for a recorder -
+    @test recorder.exit_hook_set == false
+    run = run_fake(mktempdir(), FakeGdelt(S[5:5], S[5]));
+    @test run.recorder.exit_hook_set == true
+    @test run.recorder.exiting == false
+end
+
+"""
+    exit_during_run(during_download::Bool) -> NamedTuple
+
+Run a recorder against a pretend GDELT in a task, and do to the recorder what
+the exit of the Julia process does: call the exit function of the recorder,
+and then end what the record loop waits for with an error. With
+`during_download`, the exit comes while the recorder downloads a zip, and the
+connection breaks. Otherwise the exit comes while the recorder waits for its
+next cycle, and the wait ends with an `EOFError`, as the `sleep` function does
+when Julia closes its timer.
+
+### Returns
+- `NamedTuple`: with the fields `exiting` (whether the exit function ran), `done` (whether `record!` came back, a second after the exit function), `state` (the state of the last heartbeat), `locked` (whether the recorder still holds the lock), and `log` (the log of the recorder).
+"""
+function exit_during_run(during_download::Bool)::NamedTuple
+
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    server, base_url = fake_server(fake);
+    recorder = fake_recorder(dir, base_url);
+
+    function exit_then_end_of_file(seconds::Real)::Nothing
+        GdeltSDK._stop_at_exit!(recorder);
+        throw(EOFError());
+    end
+    function exit_then_break(name::String)::Nothing
+        if (name == batch_file(S[5]))
+            GdeltSDK._stop_at_exit!(recorder);
+        end
+        return nothing;
+    end
+    if (during_download == true)
+        fake.hook = exit_then_break;
+        push!(fake.drop, batch_file(S[5]));
+    else
+        recorder.pause = exit_then_end_of_file;
+    end
+
+    task = nothing;
+    exiting = false;
+    done = false;
+    try
+        redirect_stdout(devnull) do
+            task = @async record!(recorder);
+            exiting = wait_until(() -> recorder.exiting, 30.0);
+            sleep(1.0);
+            done = istaskdone(task);
+        end
+    finally
+        close(server);
+    end
+
+    result = (exiting = exiting, done = done, state = read_beat(dir)["state"],
+        locked = (isnothing(recorder.lock) == false && isfile(joinpath(dir, "state", "recorder.pid")) == true),
+        log = log_of(dir));
+
+    # what the end of a real process does: the timer and the lock go -
+    if (isnothing(recorder.beat_timer) == false)
+        close(recorder.beat_timer);
+    end
+    if (isnothing(recorder.lock) == false)
+        GdeltSDK._release_lock!(recorder.lock);
+    end
+
+    return result;
+end
+
+@testset "recorder: the record loop does nothing more once the process is exiting" begin
+
+    # Julia closes every timer and every connection on its way out, and the
+    # tasks that wait for them wake up with an error. The record loop must not
+    # take that error for a crash or for an outage: the run ended as a stopped run -
+    for during_download ∈ [false, true]
+        result = exit_during_run(during_download);
+        @test result.exiting == true
+        @test result.done == false
+        @test result.state == "stopped"
+        @test result.locked == true
+        @test occursin("INFO Stopped: the Julia process is exiting.", result.log) == true
+        @test occursin("ERROR", result.log) == false
+        @test occursin("WARN", result.log) == false
+        @test endswith(rstrip(result.log), "last_batch=$(during_download ? "20261101004500.gkg.csv.zip" : batch_file(S[5]))") == true
+    end
 end
 
 @testset "recorder: the time of the last saved batch" begin
@@ -1500,5 +1673,318 @@ end
     @test has_line(lines, "newest finished  $(batch_file(S[5]))") == true
 end
 
-# the tests of the parts of the recorder that are not in the package yet -
-include("recorder_old.jl");
+# each script is loaded into a module of its own. A script runs its main
+# function only when Julia was started with the script -
+module RecordScript
+    include(joinpath(@__DIR__, "..", "scripts", "record.jl"));
+end
+module WatchdogScript
+    include(joinpath(@__DIR__, "..", "scripts", "watchdog.jl"));
+end
+
+@testset "scripts: record.jl" begin
+
+    root = mktempdir();
+    mkpath(joinpath(root, "config"));
+    write(joinpath(root, "config", "filters.toml"), FILTER_TEXT);
+    write(joinpath(root, "config", "settings.toml"), "data_dir = \"out\"\nwarn_free_gb = 0\nstop_free_gb = 0\n");
+    data = joinpath(root, "out");
+    lock_file = joinpath(data, "state", "recorder.pid");
+
+    # a run of zero seconds starts, makes no request, and finishes -
+    code, text = printed(() -> RecordScript.main(root, ["0"]));
+    @test code == 0
+    @test read_beat(data)["state"] == "finished"
+    @test isfile(lock_file) == false
+    @test occursin("Recorder finished.", text) == true
+
+    # an argument that is not a number of seconds halts, and the message gives the command -
+    for argument ∈ ["soon", "-5", "NaN", "Inf"]
+        rm(joinpath(data, "state", "heartbeat.toml"); force = true);
+        code, text = printed(() -> RecordScript.main(root, [argument]));
+        @test code == 0
+        @test occursin("julia --project=. --startup-file=no scripts/record.jl 120", text) == true
+        @test isfile(joinpath(data, "state", "heartbeat.toml")) == false
+    end
+
+    # a lock file that the recorder before this package left behind names a
+    # process that is gone, so this run goes ahead -
+    write(lock_file, "99999999\n");
+    code, text = printed(() -> RecordScript.main(root, ["0"]));
+    @test code == 0
+    @test read_beat(data)["state"] == "finished"
+    @test isfile(lock_file) == false
+
+    # a filter file with nothing to search for halts: exit code 0, so that
+    # launchd does not start the recorder again and again -
+    write(joinpath(root, "config", "filters.toml"), "keywords = []\n");
+    code, text = printed(() -> RecordScript.main(root, ["0"]));
+    @test code == 0
+    @test read_beat(data)["state"] == "halted"
+    @test occursin("Halted:", text) == true
+    @test occursin("filters.toml", text) == true
+    write(joinpath(root, "config", "filters.toml"), FILTER_TEXT);
+
+    # another recorder holds the data folder: a halt, and the heartbeat of that recorder stays -
+    lock = GdeltSDK._claim_lock!(data);
+    write(joinpath(data, "state", "heartbeat.toml"), "state = \"waiting\"\nunix = 1.0\n");
+    code, text = printed(() -> RecordScript.main(root, ["0"]));
+    @test code == 0
+    @test occursin("process $(getpid())", text) == true
+    @test read_beat(data)["state"] == "waiting"
+    GdeltSDK._release_lock!(lock);
+
+    # no settings file, and the heartbeat of a finished run in data/ under the
+    # root: the halt replaces that heartbeat, so that the watchdog reports the halt -
+    root = mktempdir();
+    mkpath(joinpath(root, "data", "state"));
+    write(joinpath(root, "data", "state", "heartbeat.toml"), "state = \"finished\"\nunix = 1.0\n");
+    code, text = printed(() -> RecordScript.main(root, String[]));
+    @test code == 0
+    @test read_beat(joinpath(root, "data"))["state"] == "halted"
+    @test occursin("settings.toml", text) == true
+
+    # an error that is not a halt is a crash: exit code 1, so that launchd starts the recorder again -
+    root = mktempdir();
+    mkpath(joinpath(root, "config"));
+    write(joinpath(root, "config", "filters.toml"), FILTER_TEXT);
+    write(joinpath(root, "config", "settings.toml"), "data_dir = \"config/filters.toml\"\n");
+    code, text = printed(() -> RecordScript.main(root, ["0"]));
+    @test code == 1
+    @test occursin("Crashed:", text) == true
+end
+
+"""
+    start_record_script(root::String, base_url::String) -> Base.Process
+
+Start the main function of `scripts/record.jl` in a Julia process of its own,
+for the root folder `root`, with a client that reads the pretend GDELT at `base_url`.
+
+The process runs a script file, as `julia scripts/record.jl` does. Julia
+treats Control+C differently for code that is given with `-e`.
+"""
+function start_record_script(root::String, base_url::String)::Base.Process
+
+    script = joinpath(dirname(@__DIR__), "scripts", "record.jl");
+    driver = joinpath(mktempdir(), "driver.jl");
+    write(driver, "include(ARGS[1]);\n" *
+        "exit(main(ARGS[2], String[]; client = GdeltClient(api_base_url = ARGS[3], data_base_url = ARGS[3], " *
+        "min_interval_seconds = 0.0, retry_wait_seconds = Float64[])));\n");
+    command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $driver $script $root $base_url`;
+
+    return run(pipeline(ignorestatus(command); stdout = devnull, stderr = devnull); wait = false);
+end
+
+"""
+    signal_root(dir::String) -> String
+
+A root folder for a recorder in a process of its own: the data folder `dir`, a
+cycle every second, and no disk limits, because the disk is the real disk.
+"""
+function signal_root(dir::String)::String
+
+    root = fake_root(dir);
+    write(joinpath(root, "config", "settings.toml"), "data_dir = $(repr(dir))\npoll_seconds = 1\n" *
+        "warn_free_gb = 0\nstop_free_gb = 0\n");
+
+    return root;
+end
+
+"""
+    beat_of(dir::String) -> Dict{String,Any}
+
+The heartbeat of the data folder `dir`, or an empty table when the data folder
+has no heartbeat that can be read.
+"""
+function beat_of(dir::String)::Dict{String,Any}
+
+    path = joinpath(dir, "state", "heartbeat.toml");
+    if (isfile(path) == false)
+        return Dict{String,Any}();
+    end
+    beat = TOML.tryparsefile(path);
+    if (isa(beat, TOML.ParserError) == true)
+        return Dict{String,Any}();
+    end
+
+    return beat;
+end
+
+"""
+    waits_after_cycles(dir::String, cycles::Int) -> Bool
+
+Whether the recorder of the data folder `dir` has run `cycles` cycles or more,
+and waits for its next cycle.
+"""
+function waits_after_cycles(dir::String, cycles::Int)::Bool
+
+    beat = beat_of(dir);
+    counters = get(beat, "counters", Dict{String,Any}());
+
+    return (get(beat, "state", "") == "waiting" && get(counters, "cycles", 0) >= cycles);
+end
+
+"""
+    signal_run(signal::Integer, during_download::Bool) -> NamedTuple
+
+Start `scripts/record.jl` in a process of its own against a pretend GDELT,
+send `signal` to the process, and wait for the process to end. The signal is
+sent after the third cycle of the recorder: while the recorder waits for its
+next cycle, or, with `during_download`, while the recorder downloads the zip
+of a batch that GDELT has just listed, which takes 3 seconds.
+
+The first cycles are left alone because Julia compiles the record loop during
+them. What Julia does with a signal that arrives in the middle of compiling is
+Julia's own business, and not the subject of this test.
+
+### Returns
+- `NamedTuple`: with the fields `started` (whether the recorder reached the moment of the signal), `ended` (whether the process ended), `signal` (the signal that ended the process, `0` for a process that exited by itself), `state` (the state of the last heartbeat), `locked` (whether the lock file is still there), and `log` (the log of the recorder).
+"""
+function signal_run(signal::Integer, during_download::Bool)::NamedTuple
+
+    dir = mktempdir();
+    root = signal_root(dir);
+    fake = FakeGdelt(S[4:5], S[4]);
+    server, base_url = fake_server(fake);
+    process = start_record_script(root, base_url);
+
+    started = false;
+    ended = false;
+    try
+        started = wait_until(() -> waits_after_cycles(dir, 3), 120.0);
+        if (during_download == true)
+            fake.delay[batch_file(S[5])] = 3.0;
+            fake.newest = batch_file(S[5]);
+            started = wait_until(() -> asked_for(fake, batch_file(S[5])) == 1, 60.0);
+            sleep(0.5);
+        end
+        kill(process, signal);
+        ended = wait_until(() -> process_exited(process), 60.0);
+    finally
+        if (process_running(process) == true)
+            kill(process, Base.SIGKILL);
+        end
+        wait(process);
+        close(server);
+    end
+
+    return (started = started, ended = ended, signal = process.termsignal, state = get(beat_of(dir), "state", ""),
+        locked = isfile(joinpath(dir, "state", "recorder.pid")), log = log_of(dir));
+end
+
+@testset "scripts: Control+C and kill end record.jl as a stopped run" begin
+
+    if (Sys.iswindows() == false)
+
+        # Julia ends a script on either signal, after the exit function of the
+        # recorder, and the process then counts as ended by the signal -
+        for (signal, during_download) ∈ [(Base.SIGINT, false), (Base.SIGINT, true),
+            (Base.SIGTERM, false), (Base.SIGTERM, true)]
+            @testset "signal $(signal), during a download: $(during_download)" begin
+                result = signal_run(signal, during_download);
+                @test result.started == true
+                @test result.ended == true
+                @test result.signal == signal
+                @test result.state == "stopped"
+                @test result.locked == false
+                @test occursin("INFO Stopped: the Julia process is exiting.", result.log) == true
+                @test occursin("ERROR", result.log) == false
+                @test occursin("WARN", result.log) == false
+            end
+        end
+    end
+end
+
+@testset "scripts: watchdog.jl" begin
+
+    # the data folder of config/settings.toml, with the heartbeat of a stopped run -
+    dir = mktempdir();
+    root = fake_root(dir);
+    mkpath(joinpath(dir, "state"));
+    write(joinpath(dir, "state", "heartbeat.toml"), "state = \"stopped\"\nunix = 1.0\n");
+    code, text = printed(() -> WatchdogScript.main(root, String[]));
+    @test code == 0
+    @test occursin("data folder              $(dir)", text) == true
+    @test occursin("state            stopped", text) == true
+    @test occursin("\nHEALTHY\n", text) == true
+
+    # a halted recorder -
+    write(joinpath(dir, "state", "heartbeat.toml"), "state = \"halted\"\nunix = 1.0\nreason = \"Halted: Disk is full.\"\n");
+    code, text = printed(() -> WatchdogScript.main(root, String[]));
+    @test code == 1
+    @test occursin("Halted: Disk is full.", text) == true
+    @test occursin("\nUNHEALTHY\n", text) == true
+
+    # a data folder named as the argument is checked in place of the data folder of the settings -
+    other = mktempdir();
+    mkpath(joinpath(other, "state"));
+    write(joinpath(other, "state", "heartbeat.toml"), "state = \"finished\"\nunix = 1.0\n");
+    code, text = printed(() -> WatchdogScript.main(root, [other]));
+    @test code == 0
+    @test occursin("data folder              $(other)", text) == true
+
+    # no settings file: data/ under the root, which has no heartbeat here -
+    root = mktempdir();
+    code, text = printed(() -> WatchdogScript.main(root, String[]));
+    @test code == 1
+    @test occursin(joinpath(root, "data", "state", "heartbeat.toml"), text) == true
+
+    # a settings file that is not TOML: unhealthy, with the error, and no exception -
+    mkpath(joinpath(root, "config"));
+    write(joinpath(root, "config", "settings.toml"), "data_dir = [\n");
+    code, text = printed(() -> WatchdogScript.main(root, String[]));
+    @test code == 1
+    @test occursin(joinpath(root, "config", "settings.toml"), text) == true
+    @test occursin("\nUNHEALTHY\n", text) == true
+
+    # a data_dir that is not text -
+    write(joinpath(root, "config", "settings.toml"), "data_dir = 5\n");
+    code, text = printed(() -> WatchdogScript.main(root, String[]));
+    @test code == 1
+    @test occursin("data_dir", text) == true
+end
+
+@testset "scripts: launchd.sh" begin
+
+    script = joinpath(dirname(@__DIR__), "scripts", "launchd.sh");
+    julia = joinpath(Sys.BINDIR, "julia");
+
+    if (Sys.iswindows() == false)
+
+        # a checkout whose path holds a character that XML reserves -
+        checkout = joinpath(mktempdir(), "R&D <1>");
+        mkpath(joinpath(checkout, "scripts"));
+        copy = joinpath(checkout, "scripts", "launchd.sh");
+        cp(script, copy);
+        shown = read(setenv(`bash $(copy) show`, merge(ENV, Dict("JULIA" => julia))), String);
+        @test occursin("R&amp;D &lt;1&gt;/scripts/record.jl</string>", shown) == true
+        @test occursin("R&amp;D &lt;1&gt;/scripts/watchdog.jl</string>", shown) == true
+        @test occursin("R&D", shown) == false
+
+        # the two job files are well-formed -
+        files = split(shown, "<?xml"; keepempty = false);
+        @test length(files) == 2
+        if (isnothing(Sys.which("plutil")) == false)
+            for file ∈ files
+                lint = pipeline(pipeline(IOBuffer("<?xml" * file), `plutil -lint -`); stdout = devnull);
+                @test success(lint) == true
+            end
+        end
+
+        # the status command exits with the answer of the watchdog -
+        dir = mktempdir();
+        mkpath(joinpath(dir, "state"));
+        write(joinpath(dir, "state", "heartbeat.toml"), "state = \"halted\"\nunix = 1.0\n");
+        status = run(pipeline(ignorestatus(setenv(`bash $(script) status $(dir)`, merge(ENV, Dict("JULIA" => julia))));
+            stdout = devnull, stderr = devnull));
+        @test status.exitcode == 1
+        write(joinpath(dir, "state", "heartbeat.toml"), "state = \"stopped\"\nunix = 1.0\n");
+        status = run(pipeline(ignorestatus(setenv(`bash $(script) status $(dir)`, merge(ENV, Dict("JULIA" => julia))));
+            stdout = devnull, stderr = devnull));
+        @test status.exitcode == 0
+
+        # a command that the script does not know -
+        status = run(pipeline(ignorestatus(`bash $(script) restart`); stdout = devnull, stderr = devnull));
+        @test status.exitcode == 2
+    end
+end

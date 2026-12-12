@@ -91,10 +91,12 @@ The progress of the current run, which [`record!`](@ref) resets when a run start
 The state of the run:
 - `running::Bool`: `true` while `record!` or `record_once!` runs.
 - `stop_requested::Bool`: `true` after [`stop!`](@ref).
-- `run_number::Int`: the number of runs that this recorder has started.
 - `warned_checkpoint::Bool`: whether this run has logged that the checkpoint is later than GDELT's newest batch.
+- `exit_hook_set::Bool`: whether [`record!`](@ref) has registered the function that ends a run when the Julia process exits.
+- `exiting::Bool`: `true` once that function has ended a run. The Julia process is on its way out, and the recorder writes nothing more.
 - `lock::Union{Nothing,Pidfile.LockMonitor}`: the lock of the data folder, while the recorder holds the lock.
-- `beat_task::Union{Nothing,Task}`: the task that rewrites the heartbeat.
+- `beat_timer::Union{Nothing,Timer}`: the timer of the heartbeat, which fires every `heartbeat_seconds` while a run goes on.
+- `beat_task::Union{Nothing,Task}`: the task that rewrites the heartbeat each time the timer fires.
 - `beat_lock::ReentrantLock`: held while the heartbeat is written.
 
 What a test replaces, so that the test neither waits nor depends on the time or the disk:
@@ -136,9 +138,11 @@ mutable struct GdeltRecorder
     # the state of the run -
     running::Bool
     stop_requested::Bool
-    run_number::Int
     warned_checkpoint::Bool
+    exit_hook_set::Bool
+    exiting::Bool
     lock::Union{Nothing,Pidfile.LockMonitor}
+    beat_timer::Union{Nothing,Timer}
     beat_task::Union{Nothing,Task}
     beat_lock::ReentrantLock
 
@@ -161,7 +165,7 @@ mutable struct GdeltRecorder
         return new(client, root, settings, filters,
             nothing, nothing, 0, 0, 0, 0, 0, 0, 0, 0, "new", now(UTC), time(), time(), time(), nothing,
             Dict{String,Int}(), Dict{String,Int}(), Dict{String,Tuple{Int,String}}(),
-            false, false, 0, false, nothing, nothing, ReentrantLock(),
+            false, false, false, false, false, nothing, nothing, nothing, ReentrantLock(),
             _HEARTBEAT_SECONDS, _WAIT_STEP_SECONDS, sleep, _utc_now, _free_bytes);
     end
 end
@@ -482,57 +486,78 @@ end
 
 # === THE HEARTBEAT OF A RUN BELOW HERE ======================================= #
 """
+    _heartbeat_fields(recorder::GdeltRecorder, state::String, reason::Union{Nothing,String}) -> Dict{String,Any}
+
+What the heartbeat says about the recorder as the recorder is now: the state
+`state`, the progress of the run, and the counters. A `reason` is given with
+the states `halted` and `crashed`. Watchdog.jl lists the states.
+"""
+function _heartbeat_fields(recorder::GdeltRecorder, state::String,
+    reason::Union{Nothing,String})::Dict{String,Any}
+
+    # the free space is a courtesy: a disk that cannot be read must not stop
+    # the heartbeat. An interrupt is not about the disk, and is passed on -
+    free_gb = nothing;
+    try
+        free_gb = recorder.free_space(recorder.settings.data_dir) / 1e9;
+    catch exception
+        if (isa(exception, InterruptException) == true)
+            rethrow();
+        end
+        free_gb = nothing;
+    end
+
+    # how many batches the recorder is behind GDELT -
+    behind = nothing;
+    if (isnothing(recorder.latest_available) == false && isnothing(recorder.last_done) == false)
+        behind = _pending_batch_count(recorder.last_done, recorder.latest_available);
+    end
+
+    return Dict{String,Any}(
+        "state" => state,
+        "reason" => reason,
+        "started" => _utc_text(recorder.started_at),
+        "uptime_seconds" => round(time() - recorder.started_unix; digits = 1),
+        "filter_version" => recorder.filters.version,
+        "latest_available" => recorder.latest_available,
+        "latest_done" => recorder.last_done,
+        "behind_batches" => behind,
+        "last_batch_unix" => recorder.last_batch_unix,
+        "last_saved_unix" => recorder.last_saved_unix,
+        "last_cycle_ok_unix" => recorder.last_cycle_ok_unix,
+        "failures" => recorder.failures,
+        "free_gb" => free_gb,
+        "counters" => Dict{String,Any}(
+            "cycles" => recorder.cycles,
+            "batches_saved" => recorder.batches_saved,
+            "batches_repeat" => recorder.batches_repeat,
+            "batches_given_up" => recorder.batches_given_up,
+            "rows_total" => recorder.rows_total,
+            "rows_matched" => recorder.rows_matched,
+            "rows_malformed" => recorder.rows_malformed));
+end
+
+"""
     _publish_heartbeat!(recorder::GdeltRecorder, state::String; reason::Union{Nothing,String} = nothing) -> Nothing
 
-Write the heartbeat of the recorder as the recorder is now, with the state
-`state`. See Watchdog.jl for the states. A `reason` is given with the states
-`halted` and `crashed`.
+Set the state of the recorder to `state`, and write the heartbeat. The record
+loop and the heartbeat task both call this function, one at a time: the
+function holds `recorder.beat_lock` while it works.
+
+The function does nothing once the Julia process is exiting: `_stop_at_exit!`
+has written the last heartbeat.
 """
 function _publish_heartbeat!(recorder::GdeltRecorder, state::String;
     reason::Union{Nothing,String} = nothing)::Nothing
 
-    data_dir = recorder.settings.data_dir;
+    if (recorder.exiting == true)
+        return nothing;
+    end
 
     lock(recorder.beat_lock);
     try
         recorder.state = state;
-
-        # the free space is a courtesy: a disk that cannot be read must not stop the heartbeat -
-        free_gb = nothing;
-        try
-            free_gb = recorder.free_space(data_dir) / 1e9;
-        catch
-            free_gb = nothing;
-        end
-
-        # how many batches the recorder is behind GDELT -
-        behind = nothing;
-        if (isnothing(recorder.latest_available) == false && isnothing(recorder.last_done) == false)
-            behind = _pending_batch_count(recorder.last_done, recorder.latest_available);
-        end
-
-        _write_heartbeat!(data_dir, Dict{String,Any}(
-            "state" => state,
-            "reason" => reason,
-            "started" => _utc_text(recorder.started_at),
-            "uptime_seconds" => round(time() - recorder.started_unix; digits = 1),
-            "filter_version" => recorder.filters.version,
-            "latest_available" => recorder.latest_available,
-            "latest_done" => recorder.last_done,
-            "behind_batches" => behind,
-            "last_batch_unix" => recorder.last_batch_unix,
-            "last_saved_unix" => recorder.last_saved_unix,
-            "last_cycle_ok_unix" => recorder.last_cycle_ok_unix,
-            "failures" => recorder.failures,
-            "free_gb" => free_gb,
-            "counters" => Dict{String,Any}(
-                "cycles" => recorder.cycles,
-                "batches_saved" => recorder.batches_saved,
-                "batches_repeat" => recorder.batches_repeat,
-                "batches_given_up" => recorder.batches_given_up,
-                "rows_total" => recorder.rows_total,
-                "rows_matched" => recorder.rows_matched,
-                "rows_malformed" => recorder.rows_malformed)));
+        _write_heartbeat!(recorder.settings.data_dir, _heartbeat_fields(recorder, state, reason));
     finally
         unlock(recorder.beat_lock);
     end
@@ -541,42 +566,52 @@ function _publish_heartbeat!(recorder::GdeltRecorder, state::String;
 end
 
 """
-    _beat_loop(recorder::GdeltRecorder, run_number::Int) -> Nothing
+    _beat_loop(recorder::GdeltRecorder, timer::Timer) -> Nothing
 
-Rewrite the heartbeat every `recorder.heartbeat_seconds` seconds, for as long
-as the run `run_number` of the recorder goes on. The [`record!`](@ref) method
-starts this function as a task of its own, so that the heartbeat stays fresh
-while the record loop waits for a long download. Without this task, a download
-of a few minutes makes the watchdog report a recorder that works as dead.
+Rewrite the heartbeat each time `timer` fires, until `timer` is closed. The
+[`record!`](@ref) method starts this function as a task of its own, so that the
+heartbeat stays fresh while the record loop waits for a long download. Without
+this task, a download of a few minutes makes the watchdog report a recorder
+that works as dead.
+
+In the REPL, Control+C reaches Julia as an `InterruptException` in whichever
+task waited last, and this task waits every time the timer is quiet. An
+interrupt that arrives here is passed on as a request to stop, the same
+request that [`stop!`](@ref) makes, and the task goes on until the run has ended.
 """
-function _beat_loop(recorder::GdeltRecorder, run_number::Int)::Nothing
+function _beat_loop(recorder::GdeltRecorder, timer::Timer)::Nothing
 
-    last_beat = time();
-    while (recorder.running == true && recorder.run_number == run_number)
-
-        # short naps, so that the task ends soon after the run ends -
-        sleep(min(recorder.heartbeat_seconds, 0.1));
-
-        if (time() - last_beat < recorder.heartbeat_seconds)
-            continue;
-        end
-
-        # the record loop may be in the middle of writing a heartbeat. Wait for
-        # the lock, and only then read the state and whether the run goes on:
-        # a state that was read before the wait would be written over the newer
-        # heartbeat of the record loop, also over the last heartbeat of the run -
-        lock(recorder.beat_lock);
+    while (true)
         try
-            if (recorder.running == true && recorder.run_number == run_number)
-                _publish_heartbeat!(recorder, recorder.state);
-            end
-        finally
-            unlock(recorder.beat_lock);
-        end
-        last_beat = time();
-    end
+            wait(timer);
 
-    return nothing;
+            # the record loop may be in the middle of writing a heartbeat. Wait for
+            # the lock, and only then read the state and whether the run goes on:
+            # a state that was read before the wait would be written over the newer
+            # heartbeat of the record loop, also over the last heartbeat of the run -
+            lock(recorder.beat_lock);
+            try
+                if (recorder.running == true)
+                    _publish_heartbeat!(recorder, recorder.state);
+                end
+            finally
+                unlock(recorder.beat_lock);
+            end
+        catch exception
+
+            # Control+C: ask the record loop to stop, and keep the heartbeat going -
+            if (isa(exception, InterruptException) == true)
+                recorder.stop_requested = true;
+                continue;
+            end
+
+            # a closed timer: the run has ended -
+            if (isa(exception, EOFError) == true)
+                return nothing;
+            end
+            rethrow();
+        end
+    end
 end
 
 """
@@ -992,6 +1027,12 @@ function _cycle!(recorder::GdeltRecorder, deadline::Union{Nothing,DateTime})::Fl
         _run_cycle!(recorder, deadline);
     catch exception
 
+        # the Julia process is exiting, and has closed the connection: this
+        # failure says nothing about GDELT. The record! method takes it from here -
+        if (recorder.exiting == true)
+            rethrow();
+        end
+
         if (isa(exception, _GdeltFormatChanged) == true)
             throw(GdeltRecorderHalt(sprint(showerror, exception)));
         end
@@ -1072,7 +1113,7 @@ end
 
 Start a run: reset the progress, keep a copy of the filter file, check the
 disk, read the checkpoint, write the first lines of the log and the `starting`
-heartbeat, and start the task that keeps the heartbeat fresh.
+heartbeat, and start the timer and the task that keep the heartbeat fresh.
 
 ### Throws
 - `GdeltRecorderHalt`: when the disk is nearly full, or the checkpoint is damaged.
@@ -1127,7 +1168,8 @@ function _start_run!(recorder::GdeltRecorder)::Nothing
     end
 
     _publish_heartbeat!(recorder, "starting");
-    recorder.beat_task = errormonitor(@async _beat_loop(recorder, recorder.run_number));
+    recorder.beat_timer = Timer(recorder.heartbeat_seconds; interval = recorder.heartbeat_seconds);
+    recorder.beat_task = errormonitor(@async _beat_loop(recorder, recorder.beat_timer));
 
     return nothing;
 end
@@ -1139,12 +1181,13 @@ End a run: write the last line of the log and the last heartbeat. The state of
 the last heartbeat says how the run ended:
 
 - `finished`: a timed run reached its end (`exception` is `nothing`).
-- `stopped`: [`stop!`](@ref) was called, or the run was interrupted, e.g. by Control+C.
+- `stopped`: [`stop!`](@ref) was called, or the run was interrupted by Control+C in the REPL.
 - `halted`: `exception` is a [`GdeltRecorderHalt`](@ref).
 - `crashed`: `exception` is any other exception.
 
-The heartbeat task is told to end before the last heartbeat is written, so that
-the last heartbeat stays the last.
+The `running` field is set to `false` before the last heartbeat is written, and
+the heartbeat task writes nothing for a recorder that does not run, so the last
+heartbeat stays the last.
 """
 function _end_run!(recorder::GdeltRecorder, exception)::Nothing
 
@@ -1154,11 +1197,8 @@ function _end_run!(recorder::GdeltRecorder, exception)::Nothing
     if (isnothing(exception) == true && recorder.stop_requested == false)
         _log_line(data_dir, "INFO", "Recorder finished. $(_report(recorder))");
         _publish_heartbeat!(recorder, "finished");
-    elseif (isnothing(exception) == true)
-        _log_line(data_dir, "INFO", "Stopped by stop!. $(_report(recorder))");
-        _publish_heartbeat!(recorder, "stopped");
-    elseif (isa(exception, InterruptException) == true)
-        _log_line(data_dir, "INFO", "Stopped by Control+C. $(_report(recorder))");
+    elseif (isnothing(exception) == true || isa(exception, InterruptException) == true)
+        _log_line(data_dir, "INFO", "Stopped. $(_report(recorder))");
         _publish_heartbeat!(recorder, "stopped");
     elseif (isa(exception, GdeltRecorderHalt) == true)
         message = _halt_message(exception.reason);
@@ -1171,6 +1211,89 @@ function _end_run!(recorder::GdeltRecorder, exception)::Nothing
     end
 
     return nothing;
+end
+
+"""
+    _stop_at_exit!(recorder::GdeltRecorder) -> Nothing
+
+End the run of a recorder whose Julia process is exiting: write the heartbeat
+of a stopped run, and the last line of the log. The [`record!`](@ref) method
+registers this function with `atexit`.
+
+This is how Control+C and `kill` end the run of `scripts/record.jl` as a
+stopped run. Julia ends a script that receives the interrupt signal or the
+terminate signal without an exception, so the code after the record loop never
+runs, and Julia calls the `atexit` functions on the way out. Without this
+function, the last heartbeat of such a recorder says `waiting`, and the
+watchdog reports a recorder that was stopped on purpose as dead.
+
+A script can ask Julia for an `InterruptException` in place of the exit, with
+`Base.exit_on_sigint(false)`. The recorder does not rely on that exception:
+Julia throws the exception into whichever task waited last, and when that task
+has already finished, Julia ends with a fatal error.
+
+**Nothing in this function may wait.** Julia runs an `atexit` function on top
+of whichever task the signal interrupted. A wait hands the process back to the
+other tasks, and the record loop goes on in the middle of the exit. So the
+function takes no lock and writes two small files. The function does not
+release the lock of the data folder: releasing the lock closes a timer, and
+closing a timer waits. Julia releases the lock itself, and removes the lock
+file, when it clears up at the end of the process.
+
+The function must also need no compiling when Julia calls it, so
+[`record!`](@ref) compiles the function when it registers the function. A
+signal can stop Julia in the middle of compiling other code, and an exit
+function that needs the compiler at that moment waits for it forever. Julia
+itself can wait that way after this function has returned, when the signal
+arrives while Julia compiles, which happens in the first seconds of a run. The
+last heartbeat already says `stopped` then, and the process stays until it is
+killed with `kill -9`.
+
+The function also sets `recorder.exiting`. Julia then closes every timer and
+every connection on its way out, and the tasks that wait for them wake up with
+an error. The record loop wakes up that way too, sees `recorder.exiting`, and
+calls `_wait_for_exit`, so that the error is not recorded as a crash or as an
+outage of GDELT.
+
+Does nothing for a recorder that does not run, which is the case on every exit
+after [`record!`](@ref) has returned.
+"""
+function _stop_at_exit!(recorder::GdeltRecorder)::Nothing
+
+    if (recorder.running == false)
+        return nothing;
+    end
+
+    recorder.running = false;
+    recorder.stop_requested = true;
+    recorder.state = "stopped";
+
+    data_dir = recorder.settings.data_dir;
+    _write_heartbeat!(data_dir, _heartbeat_fields(recorder, "stopped", nothing));
+
+    # the record loop writes nothing from here on: this heartbeat is the last
+    # heartbeat, and the line that follows is the last line of the log -
+    recorder.exiting = true;
+    _append_line(joinpath(data_dir, "logs", "recorder.log"),
+        "$(_utc_text(now(UTC))) INFO Stopped: the Julia process is exiting. $(_report(recorder))");
+
+    return nothing;
+end
+
+"""
+    _wait_for_exit()
+
+Stop the task that calls this function, for good. The record loop calls this
+function when it wakes up in a Julia process that is exiting: the run has
+ended, `_stop_at_exit!` has written the last heartbeat, and Julia ends the
+process as soon as its own exit is done. The function never returns.
+"""
+function _wait_for_exit()
+
+    # a condition that nothing ever notifies -
+    while (true)
+        wait(Condition());
+    end
 end
 
 """
@@ -1272,11 +1395,12 @@ recorder was stopped are recorded too.
 The method takes the lock of the data folder, and gives the lock back when the
 run ends. While the run goes on, the heartbeat is rewritten every 15 seconds.
 
-A run ends in one of five ways:
+A run ends in one of six ways:
 
 - The time of a timed run is up. The method returns, and the last heartbeat says `finished`.
 - [`stop!`](@ref) is called from another task. The method returns after the batch in progress, and the last heartbeat says `stopped`.
-- The run is interrupted, e.g. by Control+C. The method returns, and the last heartbeat says `stopped`.
+- The run is interrupted by Control+C in the REPL. The method returns, at once or after the batch in progress, and the last heartbeat says `stopped`.
+- The Julia process exits, which is what Control+C and `kill` do to a script. The method does not return. A function that the method registered with `atexit` writes the last heartbeat, which says `stopped`, and Julia releases the lock at the end of the process.
 - The recorder halts, e.g. on a disk that is nearly full. The method throws a [`GdeltRecorderHalt`](@ref), and the last heartbeat says `halted`, with the reason.
 - An unexpected error. The method throws the error, and the last heartbeat says `crashed`, with the error.
 
@@ -1314,7 +1438,19 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
     recorder.lock = _claim_lock!(data_dir);
     recorder.running = true;
     recorder.stop_requested = false;
-    recorder.run_number += 1;
+
+    # Control+C and kill end a Julia script without an exception. The exit
+    # function then writes the heartbeat of a stopped run. The exit function
+    # is compiled here, and not at its first call: a signal can stop Julia in
+    # the middle of compiling, and an exit function that needs the compiler at
+    # that moment waits for it forever -
+    if (recorder.exit_hook_set == false)
+        exit_function = () -> _stop_at_exit!(recorder);
+        precompile(_stop_at_exit!, (GdeltRecorder,));
+        precompile(exit_function, ());
+        atexit(exit_function);
+        recorder.exit_hook_set = true;
+    end
 
     try
         _start_run!(recorder);
@@ -1337,8 +1473,19 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
             _wait!(recorder, wait_seconds);
         end
 
+        # the Julia process is exiting, and the run has already ended -
+        if (recorder.exiting == true)
+            _wait_for_exit();
+        end
+
         _end_run!(recorder, nothing);
     catch exception
+
+        # the Julia process is exiting: this error is a timer or a connection
+        # that Julia closed on its way out, and the run has already ended -
+        if (recorder.exiting == true)
+            _wait_for_exit();
+        end
 
         _end_run!(recorder, exception);
 
@@ -1348,10 +1495,18 @@ function record!(recorder::GdeltRecorder; duration_seconds::Union{Nothing,Real} 
         end
     finally
 
-        # the lock is given back after the last heartbeat is written -
+        # the heartbeat task ends with its timer -
         recorder.running = false;
-        _release_lock!(recorder.lock);
-        recorder.lock = nothing;
+        if (isnothing(recorder.beat_timer) == false)
+            close(recorder.beat_timer);
+            recorder.beat_timer = nothing;
+        end
+
+        # the lock is given back after the last heartbeat is written -
+        if (isnothing(recorder.lock) == false)
+            _release_lock!(recorder.lock);
+            recorder.lock = nothing;
+        end
     end
 
     return recorder;

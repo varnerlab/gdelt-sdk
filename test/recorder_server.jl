@@ -161,16 +161,17 @@ function (fake::FakeGdelt)(stream::HTTP.Stream)::Nothing
     name = String(basename(stream.message.target));
     push!(fake.asked, name);
 
+    # a slow answer, and what the test wants to do while the request is open -
+    if (haskey(fake.delay, name) == true)
+        sleep(fake.delay[name]);
+    end
+    fake.hook(name);
+
     # an outage: the connection ends, and no answer comes back -
     if (fake.down == true || in(name, fake.drop) == true)
         close(stream.stream);
         return nothing;
     end
-
-    if (haskey(fake.delay, name) == true)
-        sleep(fake.delay[name]);
-    end
-    fake.hook(name);
 
     response = answer(fake, name);
     HTTP.setstatus(stream, response.status);
@@ -372,6 +373,47 @@ function run_fake(dir::String, fake::FakeGdelt; pauses::Int = 1, catchup::Int = 
     finally
         close(server);
     end
+end
+
+"""
+    printed(action::Function) -> Tuple{Any,String}
+
+Call `action`, and return its result with everything that `action` printed to
+the standard output and to the standard error.
+"""
+function printed(action::Function)::Tuple{Any,String}
+
+    path = tempname();
+    result = nothing;
+    open(path, "w") do io
+        redirect_stdout(io) do
+            redirect_stderr(io) do
+                result = action();
+            end
+        end
+    end
+
+    return (result, read(path, String));
+end
+
+"""
+    wait_until(condition::Function, seconds::Float64) -> Bool
+
+Call `condition` every 0.05 seconds until it returns `true`, for at most
+`seconds` seconds. Returns whether `condition` returned `true`. The wait lets
+the local server of the tests answer in the meantime.
+"""
+function wait_until(condition::Function, seconds::Float64)::Bool
+
+    deadline = time() + seconds;
+    while (time() < deadline)
+        if (condition() == true)
+            return true;
+        end
+        sleep(0.05);
+    end
+
+    return condition();
 end
 
 """

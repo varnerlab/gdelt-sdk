@@ -1,6 +1,6 @@
-# Settings for bin/run.jl (the filters are in filters.toml).
+# The settings of the recorder, scripts/record.jl. The filters are in config/filters.toml.
 
-# Where to save everything. A relative path starts from the gdelt-sdk folder.
+# Where to save everything. A relative path starts from the folder of this repository.
 data_dir = "data"
 
 # How often (seconds) to ask GDELT whether a new batch is out. GDELT publishes
