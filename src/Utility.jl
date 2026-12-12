@@ -481,6 +481,45 @@ function _narrowed_column(values::Vector{Any})::Vector
 end
 
 """
+    _add_record!(keys_seen::Vector{String}, values::Dict{String,Vector{Any}}, record::AbstractDict,
+        rows::Int) -> Nothing
+
+Add `record`, a JSON object, as row number `rows` of a table that is built
+column by column. The `values` dictionary holds the values of each key so far,
+and the `keys_seen` vector holds the keys in the order first seen. A key that `record` is the first to
+have becomes a new column, which is `missing` in every earlier row. A key that
+`record` lacks, and a key whose value is `null`, is `missing` in this row.
+"""
+function _add_record!(keys_seen::Vector{String}, values::Dict{String,Vector{Any}}, record::AbstractDict,
+    rows::Int)::Nothing
+
+    for (key, value) ∈ record
+
+        # a new key is a new column, which is missing in every row so far -
+        if (haskey(values, key) == false)
+            push!(keys_seen, key);
+            values[key] = Vector{Any}(missing, rows - 1);
+        end
+
+        # GDELT writes null for a value that it does not have -
+        if (isnothing(value) == true)
+            push!(values[key], missing);
+        else
+            push!(values[key], value);
+        end
+    end
+
+    # a key that this record lacks is missing in this row -
+    for key ∈ keys_seen
+        if (length(values[key]) < rows)
+            push!(values[key], missing);
+        end
+    end
+
+    return nothing;
+end
+
+"""
     _json_lines_table(text::String) -> DataFrame
 
 The table of a JSON-lines GDELT file: one row per line of `text` that holds a
@@ -514,29 +553,7 @@ function _json_lines_table(text::String)::DataFrame
             continue;
         end
         rows += 1;
-
-        for (key, value) ∈ record
-
-            # a new key is a new column, which is missing in every row so far -
-            if (haskey(values, key) == false)
-                push!(keys_seen, key);
-                values[key] = Vector{Any}(missing, rows - 1);
-            end
-
-            # GDELT writes null for a value that it does not have -
-            if (isnothing(value) == true)
-                push!(values[key], missing);
-            else
-                push!(values[key], value);
-            end
-        end
-
-        # a key that this line lacks is missing in this row -
-        for key ∈ keys_seen
-            if (length(values[key]) < rows)
-                push!(values[key], missing);
-            end
-        end
+        _add_record!(keys_seen, values, record, rows);
     end
 
     table = DataFrame();

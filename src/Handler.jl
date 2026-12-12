@@ -43,6 +43,37 @@ const _GDELT_TIMELINE_INFO_COLUMNS = vcat(_GDELT_TIMELINE_COLUMNS, ["toparts" =>
 const _GDELT_TONECHART_COLUMNS = ["bin" => Int64, "count" => Int64, "toparts" => Any];
 const _GDELT_WORDCLOUD_COLUMNS = ["label" => String, "count" => Float64];
 
+# a sentence of the Context 2.0 API -
+const _GDELT_CONTEXT_COLUMNS = ["url" => String, "title" => String, "seendate" => DateTime,
+    "socialimage" => String, "domain" => String, "language" => String, "isquote" => Int64,
+    "sentence" => String, "context" => String];
+
+# a clip of the TV 2.0 API, and a second of airtime of the TV AI API -
+const _GDELT_TV_CLIP_COLUMNS = ["preview_url" => String, "ia_show_id" => String, "date" => DateTime,
+    "station" => String, "show" => String, "show_date" => DateTime, "preview_thumb" => String,
+    "snippet" => String];
+const _GDELT_TVAI_CLIP_COLUMNS = ["iaClipUrl" => String, "iaShowId" => String, "date" => DateTime,
+    "station" => String, "show" => String, "dateShow" => DateTime, "iaThumbnailUrl" => String,
+    "ocr" => String, "asr" => String, "caption" => String, "captionNlp" => String,
+    "visualEntities" => String];
+
+# a station of the TV 2.0 API, and a station of the TV AI API -
+const _GDELT_TV_STATION_COLUMNS = ["StationID" => String, "Description" => String, "Market" => String,
+    "Network" => String, "StartDate" => DateTime, "EndDate" => DateTime];
+const _GDELT_TVAI_STATION_COLUMNS = ["StationID" => String, "Label" => String, "LabelLong" => String];
+
+# a show of a show chart, and a station of a station chart -
+const _GDELT_SHOW_CHART_COLUMNS = ["show" => String, "count" => Float64];
+const _GDELT_STATION_CHART_COLUMNS = ["station" => String, "count" => Float64];
+
+# an entity of the closed captions, and a label of the picture, of the TV AI API -
+const _GDELT_CAPTION_ENTITY_COLUMNS = ["mid" => String, "label" => String];
+const _GDELT_VISUAL_ENTITY_COLUMNS = ["label" => String];
+
+# the four lists in the answer of the TrendingTopics mode, in the order of the answer -
+const _GDELT_TRENDING_LISTS = ["OverallTrendingTopics", "StationTrendingTopics", "StationTopTopics",
+    "OverallTrendingPhrases"];
+
 # The columns of the GDELT 2.0 files that hold numbers. Every other column is
 # text: a code such as EventCode keeps its leading zero, and a column of the
 # GKG that holds a delimited list stays as GDELT wrote it.
@@ -320,7 +351,82 @@ function _timeline_table(body::String, model::Type, columns::Vector{<:Pair})::Da
     table = _entries_table(steps, columns);
 
     # what GDELT says about the query: its title and its time step -
-    details = get(payload, "query_details", Dict{String,Any}());
+    return _note_query_details!(table, payload);
+end
+
+"""
+    _list_key(model::Type) -> String
+
+The key under which GDELT's answer holds the list of entries of the endpoint
+`model`, e.g. `"clips"`. The answer of several endpoints is one list of entries
+of one form: clips, stations, the shows or the stations of a chart, entities,
+and the sentences of the Context 2.0 API. The `_list_table` function makes the
+table of each such endpoint, and reads the key and the columns of the endpoint
+from the methods of `_list_key` and `_list_columns`.
+
+### Throws
+- `ArgumentError`: when the answer of `model` is not one list of entries.
+"""
+function _list_key(model::Type)::String
+
+    throw(ArgumentError("$(model) is not the model of an endpoint whose answer is one list of " *
+        "entries, so this handler does not know which list of the response to read."));
+end
+
+_list_key(::Type{MyGdeltContextArticleListEndpointModel}) = "articles";
+_list_key(::Type{MyGdeltTelevisionClipGalleryEndpointModel}) = "clips";
+_list_key(::Type{MyGdeltTelevisionShowChartEndpointModel}) = "showchart";
+_list_key(::Type{MyGdeltTelevisionStationChartEndpointModel}) = "stationchart";
+_list_key(::Type{MyGdeltTelevisionStationDetailsEndpointModel}) = "station_details";
+_list_key(::Type{MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel}) = "capnlpentity_details";
+_list_key(::Type{MyGdeltTelevisionAIClipGalleryEndpointModel}) = "clips";
+_list_key(::Type{MyGdeltTelevisionAIShowChartEndpointModel}) = "showchart";
+_list_key(::Type{MyGdeltTelevisionAIStationChartEndpointModel}) = "stationchart";
+_list_key(::Type{MyGdeltTelevisionAIStationDetailsEndpointModel}) = "station_details";
+_list_key(::Type{MyGdeltTelevisionAIVisualEntityDetailsEndpointModel}) = "visualentity_details";
+
+"""
+    _list_columns(model::Type) -> Vector{<:Pair}
+
+The columns of the table of the endpoint `model`: each key of an entry of the
+list that [`_list_key`](@ref) names, and the type of its column.
+
+### Throws
+- `ArgumentError`: when the answer of `model` is not one list of entries.
+"""
+function _list_columns(model::Type)::Vector{<:Pair}
+
+    throw(ArgumentError("$(model) is not the model of an endpoint whose answer is one list of " *
+        "entries, so this handler does not know the columns of its response."));
+end
+
+_list_columns(::Type{MyGdeltContextArticleListEndpointModel}) = _GDELT_CONTEXT_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionClipGalleryEndpointModel}) = _GDELT_TV_CLIP_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionShowChartEndpointModel}) = _GDELT_SHOW_CHART_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionStationChartEndpointModel}) = _GDELT_STATION_CHART_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionStationDetailsEndpointModel}) = _GDELT_TV_STATION_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel}) = _GDELT_CAPTION_ENTITY_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAIClipGalleryEndpointModel}) = _GDELT_TVAI_CLIP_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAIShowChartEndpointModel}) = _GDELT_SHOW_CHART_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAIStationChartEndpointModel}) = _GDELT_STATION_CHART_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAIStationDetailsEndpointModel}) = _GDELT_TVAI_STATION_COLUMNS;
+_list_columns(::Type{MyGdeltTelevisionAIVisualEntityDetailsEndpointModel}) = _GDELT_VISUAL_ENTITY_COLUMNS;
+
+"""
+    _note_query_details!(table::DataFrame, payload::AbstractDict) -> DataFrame
+
+Store what GDELT says about the query in the metadata of `table`: each text
+value that the answer `payload` holds under `query_details`, e.g. `title` and
+`date_resolution`, under its key. An answer with no `query_details` adds no
+metadata.
+"""
+function _note_query_details!(table::DataFrame, payload::AbstractDict)::DataFrame
+
+    details = get(payload, "query_details", nothing);
+    if (isa(details, AbstractDict) == false)
+        return table;
+    end
+
     for (key, value) ∈ details
         if (isa(value, AbstractString) == true)
             metadata!(table, key, String(value); style = :note);
@@ -328,6 +434,87 @@ function _timeline_table(body::String, model::Type, columns::Vector{<:Pair})::Da
     end
 
     return table;
+end
+
+"""
+    _list_table(model::Type, body::String) -> DataFrame
+
+The table of an endpoint whose answer is one list of entries, with one row per
+entry, and with what GDELT says about the query in the metadata of the table.
+The [`_list_key`](@ref) and [`_list_columns`](@ref) functions give the key of
+the list and the columns of the table for `model`.
+
+### Throws
+- `ArgumentError`: when the answer of `model` is not one list of entries.
+- `GdeltError`: when `body` is not a JSON object, or an entry does not have the form of its columns.
+"""
+function _list_table(model::Type, body::String)::DataFrame
+
+    # which list to read, and under which columns -
+    key = _list_key(model);
+    columns = _list_columns(model);
+
+    payload = _json_body(model, body);
+    table = _entries_table(_json_list(payload, key), columns);
+
+    return _note_query_details!(table, payload);
+end
+
+"""
+    _feature_point(feature) -> Tuple{Float64,Float64}
+
+The longitude and the latitude of a GeoJSON feature, which GeoJSON writes as
+`"geometry": {"coordinates": [longitude, latitude]}`.
+
+### Throws
+- `GdeltError`: when `feature` is not a JSON object, or has no pair of numbers under `geometry` and `coordinates`.
+"""
+function _feature_point(feature)::Tuple{Float64,Float64}
+
+    coordinates = nothing;
+    if (isa(feature, AbstractDict) == true)
+        geometry = get(feature, "geometry", nothing);
+        if (isa(geometry, AbstractDict) == true)
+            coordinates = get(geometry, "coordinates", nothing);
+        end
+    end
+
+    if (isa(coordinates, Vector) == true && length(coordinates) >= 2 &&
+        isa(coordinates[1], Real) == true && isa(coordinates[2], Real) == true)
+        return (Float64(coordinates[1]), Float64(coordinates[2]));
+    end
+
+    throw(GdeltError(200, "", "GDELT's answer holds the feature $(first(repr(feature), _MESSAGE_LENGTH)), " *
+        "which has no pair of coordinates. GDELT may have changed the form of this answer."));
+end
+
+"""
+    _datetime_column(values::AbstractVector, name::String) -> Vector{DateTime}
+
+The values of the column `name` as times in UTC, where each value is text in a
+form that [`_json_datetime`](@ref) reads.
+
+### Throws
+- `GdeltError`: when a value is not such text.
+"""
+function _datetime_column(values::AbstractVector, name::String)::Vector{DateTime}
+
+    times = DateTime[];
+    for value ∈ values
+
+        time = nothing;
+        if (isa(value, AbstractString) == true)
+            time = _json_datetime(value);
+        end
+        if (isnothing(time) == true)
+            throw(GdeltError(200, "", "GDELT's answer holds a record whose $(name) is $(repr(value)), " *
+                "which is not a time. GDELT may have changed the form of this answer."));
+        end
+
+        push!(times, time);
+    end
+
+    return times;
 end
 
 """
@@ -522,8 +709,320 @@ Turn a word cloud of a query API into a table with one row per word.
 function process_wordcloud_response_dataframe(model::Type, body::String)::DataFrame
 
     payload = _json_body(model, body);
+    table = _entries_table(_json_list(payload, "wordcloud"), _GDELT_WORDCLOUD_COLUMNS);
 
-    return _entries_table(_json_list(payload, "wordcloud"), _GDELT_WORDCLOUD_COLUMNS);
+    return _note_query_details!(table, payload);
+end
+
+"""
+    process_context_articles_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the Context 2.0 API into a table with one row per sentence
+that matches the query.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, [`MyGdeltContextArticleListEndpointModel`](@ref).
+- `body::String`: the response body, a JSON object with the key `articles`.
+
+### Returns
+- `DataFrame`: one row per matching sentence, with the columns:
+    - `url::String`: the address of the article that holds the sentence.
+    - `title::String`: the title of the article.
+    - `seendate::DateTime`: when GDELT saw the article, in UTC.
+    - `socialimage::String`: the address of the image that the article names for social media, or `""`.
+    - `domain::String`: the domain of the outlet, e.g. `"reuters.com"`.
+    - `language::String`: the language of the article, e.g. `"ENGLISH"`.
+    - `isquote::Int64`: the value `1` when the sentence holds a quotation mark, and `0` otherwise.
+    - `sentence::String`: the sentence that matches the query.
+    - `context::String`: the sentence with the text around it.
+
+  The table has no rows when no sentence matches the query.
+
+### Throws
+- `ArgumentError`: when `model` is not the model of the Context 2.0 API.
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_context_articles_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _list_table(model, body);
+end
+
+"""
+    process_clips_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `ClipGallery` mode of the TV 2.0 API or of the TV AI API
+into a table with one row per clip.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, [`MyGdeltTelevisionClipGalleryEndpointModel`](@ref) or [`MyGdeltTelevisionAIClipGalleryEndpointModel`](@ref). The two APIs name the keys of a clip differently, so the model decides the columns.
+- `body::String`: the response body, a JSON object with the key `clips`.
+
+### Returns
+- `DataFrame`: for the TV 2.0 API, one row per clip of 15 seconds, with the columns:
+    - `preview_url::String`: the address of the clip at the Internet Archive.
+    - `ia_show_id::String`: the Internet Archive's identifier of the broadcast, e.g. `"CNNW_20240905_160000_Inside_Politics_With_Dana_Bash"`.
+    - `date::DateTime`: when the clip aired.
+    - `station::String`: the station, e.g. `"CNN"`.
+    - `show::String`: the name of the show.
+    - `show_date::DateTime`: when the show started.
+    - `preview_thumb::String`: the address of a small picture of the clip.
+    - `snippet::String`: the closed captions of the clip.
+
+  For the TV AI API, one row per second of airtime, with the columns:
+    - `iaClipUrl::String`: the address of the second at the Internet Archive.
+    - `iaShowId::String`: the Internet Archive's identifier of the broadcast.
+    - `date::DateTime`: when the second aired.
+    - `station::String`: the station, e.g. `"cnn"`.
+    - `show::String`: the name of the show.
+    - `dateShow::DateTime`: when the show started.
+    - `iaThumbnailUrl::String`: the address of a picture of the second.
+    - `ocr::String`: the text on the screen.
+    - `asr::String`: the machine transcript.
+    - `caption::String`: the closed captions.
+    - `captionNlp::String`: the entities of the closed captions.
+    - `visualEntities::String`: the labels of the picture, separated by commas.
+
+  The times are in UTC, or in the time zone of the `timezoneadj` field of the
+  request. The metadata of the table holds the query as GDELT read it: read it
+  with `metadata(table, "title")`. The table has no rows, and no metadata, when
+  nothing matches the query.
+
+### Throws
+- `ArgumentError`: when `model` is not one of the two `ClipGallery` models.
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_clips_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _list_table(model, body);
+end
+
+"""
+    process_stations_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `StationDetails` mode of the TV 2.0 API or of the TV AI
+API into a table with one row per television station.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, [`MyGdeltTelevisionStationDetailsEndpointModel`](@ref) or [`MyGdeltTelevisionAIStationDetailsEndpointModel`](@ref). The two APIs describe a station differently, so the model decides the columns.
+- `body::String`: the response body, a JSON object with the key `station_details`.
+
+### Returns
+- `DataFrame`: for the TV 2.0 API, one row per station, with the columns:
+    - `StationID::String`: the identifier of the station, e.g. `"CNN"`. Write it after the `station:` operator of a query.
+    - `Description::String`: the name of the station.
+    - `Market::String`: the market of the station, e.g. `"National"`.
+    - `Network::String`: the network of the station.
+    - `StartDate::DateTime`: the start of the first broadcast of the station in the archive, in UTC.
+    - `EndDate::DateTime`: the end of the last broadcast of the station in the archive, in UTC.
+
+  For the TV AI API, one row per station, with the columns:
+    - `StationID::String`: the identifier of the station, e.g. `"KGO"`. Write it after the `station:` operator of a query.
+    - `Label::String`: the name of the station, e.g. `"ABC"`.
+    - `LabelLong::String`: the name, the identifier, and the dates of the station as one text.
+
+### Throws
+- `ArgumentError`: when `model` is not one of the two `StationDetails` models.
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_stations_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _list_table(model, body);
+end
+
+"""
+    process_chart_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `ShowChart` or the `StationChart` mode of the TV 2.0 API
+or of the TV AI API into a table with one row per show or per station.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, one of the two `ShowChart` models or of the two `StationChart` models. The model decides which chart the handler reads.
+- `body::String`: the response body, a JSON object with the keys `query_details` and `showchart` or `stationchart`.
+
+### Returns
+- `DataFrame`: one row per show, or one row per station, with the columns:
+    - `show::String` or `station::String`: the name of the show, or the identifier of the station.
+    - `count::Float64`: the value of the show or the station. For a show, the value is the percent of the matching airtime that the show aired. For a station of the TV 2.0 API, the value is the percent of the airtime of the station that matches the query, or a number of clips for a request with `datanorm = "raw"`. For a station of the TV AI API, the value is a number of seconds.
+
+  The metadata of the table holds what GDELT says about the query: read the
+  title with `metadata(table, "title")`, the search window with
+  `metadata(table, "time")`, and the length of a time step with
+  `metadata(table, "date_resolution")`. The table has no rows, and no metadata,
+  when nothing matches the query.
+
+### Throws
+- `ArgumentError`: when `model` is not a `ShowChart` or a `StationChart` model.
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_chart_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _list_table(model, body);
+end
+
+"""
+    process_entities_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `CapNlpEntityDetails` or the `VisualEntityDetails` mode
+of the TV AI API into a table with one row per entity or per label.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, [`MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel`](@ref) or [`MyGdeltTelevisionAIVisualEntityDetailsEndpointModel`](@ref). The model decides which list the handler reads.
+- `body::String`: the response body, a JSON object with the key `capnlpentity_details` or `visualentity_details`.
+
+### Returns
+- `DataFrame`: for the `CapNlpEntityDetails` mode, one row per entity of the closed captions, most frequent entity first, with the columns:
+    - `mid::String`: the identifier of the entity, e.g. `"/m/09c7w0"`. Write it after the `capnlp:` operator of a query.
+    - `label::String`: the name of the entity, e.g. `"U.S."`.
+
+  For the `VisualEntityDetails` mode, one row per label of the picture, most
+  frequent label first, with the column:
+    - `label::String`: the label, e.g. `"person"`. Write it after the `visual:` operator of a query.
+
+### Throws
+- `ArgumentError`: when `model` is not one of the two models.
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_entities_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _list_table(model, body);
+end
+
+"""
+    process_trending_topics_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `TrendingTopics` mode of the TV 2.0 API into a table
+with one row per topic.
+
+GDELT's answer holds four lists: `OverallTrendingTopics` and
+`OverallTrendingPhrases` for all the stations together, and
+`StationTrendingTopics` and `StationTopTopics` with the topics of each
+station. On 2026-12-12 each of the four lists was empty, so the handler keeps a
+topic as the JSON parser reads it.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the four lists.
+
+### Returns
+- `DataFrame`: one row per topic, with the columns:
+    - `list::String`: the name of the list that holds the topic, e.g. `"OverallTrendingTopics"`.
+    - `station::Union{Missing,String}`: the station of the topic, or `missing` for a topic of one of the two overall lists.
+    - `topic::Any`: the topic or the phrase, as GDELT's JSON gives it.
+
+  The metadata of the table holds the time at which GDELT made the lists, as
+  GDELT wrote it: read it with `metadata(table, "DateGenerated")`.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, or one of the four lists is not a list.
+"""
+function process_trending_topics_response_dataframe(model::Type, body::String)::DataFrame
+
+    payload = _json_body(model, body);
+
+    table = DataFrame("list" => String[], "station" => Union{Missing,String}[], "topic" => Any[]);
+    for list ∈ _GDELT_TRENDING_LISTS
+        for entry ∈ _json_list(payload, list)
+
+            # an entry of an overall list is a topic -
+            if (startswith(list, "Overall") == true)
+                push!(table, (list, missing, entry));
+                continue;
+            end
+
+            # an entry of a station list holds the station and the topics of the station -
+            if (isa(entry, AbstractDict) == false)
+                throw(GdeltError(200, "", "GDELT's answer holds the entry $(repr(entry)) under $(list), which " *
+                    "is not a JSON object. GDELT may have changed the form of this answer."));
+            end
+            station = string(get(entry, "Station", ""));
+            for topic ∈ _json_list(entry, "Topics")
+                push!(table, (list, station, topic));
+            end
+        end
+    end
+
+    # the time at which GDELT made the lists. The key of GDELT's answer ends with a colon -
+    generated = get(payload, "DateGenerated:", nothing);
+    if (isa(generated, AbstractString) == true)
+        metadata!(table, "DateGenerated", String(generated); style = :note);
+    end
+
+    return table;
+end
+
+"""
+    process_geojson_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the GKG GeoJSON 1.0 API into a table with one row per
+record, where a record is a GeoJSON feature: one location, with its
+coordinates and its properties.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a GeoJSON object with the key `features`.
+
+### Returns
+- `DataFrame`: one row per record, with the columns:
+    - `longitude::Float64`: the longitude of the location, in degrees.
+    - `latitude::Float64`: the latitude of the location, in degrees.
+    - `urlpubtimedate::DateTime`: when GDELT saw the article of the record, in UTC, rounded to 15 minutes. GDELT writes this property into every record.
+    - one column for each other property of the records, under the name that GDELT gives the property, in the order of GDELT's answer. The `outputfields` and the `outputtype` of the request decide the properties, e.g. `name` and `url`. A column of text is a `String` column and a column of numbers is an `Int64` or a `Float64` column. A record that lacks a property has `missing` in the column of the property.
+
+  An answer with no records gives a table with no rows and the two columns
+  `longitude` and `latitude`.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors, when a record has no coordinates, or when a `urlpubtimedate` is not a time.
+"""
+function process_geojson_response_dataframe(model::Type, body::String)::DataFrame
+
+    # the table of an answer with no records -
+    table = DataFrame("longitude" => Float64[], "latitude" => Float64[]);
+    if (isempty(strip(body)) == true)
+        return table;
+    end
+
+    # the answer, with the properties of each record in the order GDELT wrote them -
+    payload = _json_object(body);
+    if (isnothing(payload) == true)
+        throw(GdeltError(200, "", first(strip(body), _MESSAGE_LENGTH)));
+    end
+
+    # one row per record: the coordinates, then the properties -
+    keys_seen = String[];                   # the columns, in the order first seen
+    values = Dict{String,Vector{Any}}();    # the values of each column, one per row
+    rows = 0;
+    for feature ∈ _json_list(payload, "features")
+
+        longitude, latitude = _feature_point(feature);
+        record = OrderedDict{String,Any}("longitude" => longitude, "latitude" => latitude);
+
+        properties = get(feature, "properties", nothing);
+        if (isa(properties, AbstractDict) == true)
+            for (key, value) ∈ properties
+                record[key] = value;
+            end
+        end
+
+        rows += 1;
+        _add_record!(keys_seen, values, record, rows);
+    end
+
+    if (rows == 0)
+        return table;
+    end
+
+    table = DataFrame();
+    for key ∈ keys_seen
+        table[!, key] = _narrowed_column(values[key]);
+    end
+
+    # the time of each record, which GDELT writes as text -
+    if (in("urlpubtimedate", keys_seen) == true)
+        table[!, "urlpubtimedate"] = _datetime_column(table[!, "urlpubtimedate"], "urlpubtimedate");
+    end
+
+    return table;
 end
 
 """
@@ -845,6 +1344,68 @@ _default_handler(m::Type{MyGdeltDocWordCloudImageTagsEndpointModel}, r::String) 
     process_wordcloud_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltDocWordCloudImageWebTagsEndpointModel}, r::String) =
     process_wordcloud_response_dataframe(m, r);
+
+# Context 2.0 -
+_default_handler(m::Type{MyGdeltContextArticleListEndpointModel}, r::String) =
+    process_context_articles_response_dataframe(m, r);
+
+# TV 2.0 -
+_default_handler(m::Type{MyGdeltTelevisionClipGalleryEndpointModel}, r::String) =
+    process_clips_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionShowChartEndpointModel}, r::String) =
+    process_chart_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionStationChartEndpointModel}, r::String) =
+    process_chart_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionStationDetailsEndpointModel}, r::String) =
+    process_stations_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionTimelineVolumeEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionTimelineVolumeHeatmapEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionTimelineVolumeStreamEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionTimelineVolumeNormalizedEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionTrendingTopicsEndpointModel}, r::String) =
+    process_trending_topics_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionWordCloudEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+
+# TV AI -
+_default_handler(m::Type{MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel}, r::String) =
+    process_entities_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIClipGalleryEndpointModel}, r::String) =
+    process_clips_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIShowChartEndpointModel}, r::String) =
+    process_chart_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIStationChartEndpointModel}, r::String) =
+    process_chart_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIStationDetailsEndpointModel}, r::String) =
+    process_stations_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAITimelineVolumeEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAITimelineVolumeHeatmapEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAITimelineVolumeStreamEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAITimelineVolumeNormalizedEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIVisualEntityDetailsEndpointModel}, r::String) =
+    process_entities_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIWordCloudAsrEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIWordCloudCapEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIWordCloudCapNlpEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIWordCloudOcrEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionAIWordCloudVisualEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+
+# GKG GeoJSON 1.0 -
+_default_handler(m::Type{MyGdeltGkgGeoJsonEndpointModel}, r::String) =
+    process_geojson_response_dataframe(m, r);
 
 
 # GDELT 2.0 file feeds -

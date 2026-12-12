@@ -265,6 +265,53 @@ function _assert_between(value::Union{Nothing,Int64}, low::Int64, high::Int64, f
 end
 
 """
+    _assert_at_least(value::Union{Nothing,Int64}, low::Int64, field::String, name::String)
+
+Return `value` when it is `low` or more.
+
+### Throws
+- `ArgumentError`: when `value` is less than `low`.
+"""
+function _assert_at_least(value::Union{Nothing,Int64}, low::Int64, field::String, name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    if (value < low)
+        throw(ArgumentError("$(name) got $(field) = $(value). GDELT takes a $(field) of $(low) or more."));
+    end
+
+    return value;
+end
+
+"""
+    _assert_listed(value::Union{Nothing,String}, allowed::Vector{String}, field::String, name::String)
+
+Return `value` when it is a list of entries of `allowed`, separated by commas
+with no spaces, e.g. `"name,url"`.
+
+### Throws
+- `ArgumentError`: when an entry of `value` is not in `allowed`. A blank `value` has one blank entry, which is not in `allowed`.
+"""
+function _assert_listed(value::Union{Nothing,String}, allowed::Vector{String}, field::String,
+    name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    for entry ∈ split(value, ',')
+        if (in(entry, allowed) == false)
+            throw(ArgumentError("$(name) got $(field) = $(repr(value)), whose entry $(repr(String(entry))) " *
+                "is not one of " * join(allowed, ", ") * ". Separate the entries with commas, e.g. \"name,url\"."));
+        end
+    end
+
+    return value;
+end
+
+"""
     _assert_timespan(value::Union{Nothing,String}, units::Vector{String}, field::String, name::String)
 
 Return `value` when it is a GDELT timespan: a whole number followed by one of

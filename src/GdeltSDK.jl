@@ -51,6 +51,10 @@ module GdeltSDK
     export process_timeline_response_dataframe, process_timeline_raw_response_dataframe
     export process_timeline_info_response_dataframe, process_tonechart_response_dataframe
     export process_wordcloud_response_dataframe
+    export process_context_articles_response_dataframe, process_clips_response_dataframe
+    export process_stations_response_dataframe, process_chart_response_dataframe
+    export process_entities_response_dataframe, process_trending_topics_response_dataframe
+    export process_geojson_response_dataframe
     export process_file_list_response_dataframe, process_events_file_response_dataframe
     export process_mentions_file_response_dataframe, process_gkg_file_response_dataframe
     export process_v1_events_file_response_dataframe, process_v1_gkg_file_response_dataframe
@@ -81,6 +85,33 @@ module GdeltSDK
     export MyGdeltDocToneChartEndpointModel
     export MyGdeltDocWordCloudImageTagsEndpointModel
     export MyGdeltDocWordCloudImageWebTagsEndpointModel
+    export MyGdeltContextArticleListEndpointModel
+    export MyGdeltTelevisionClipGalleryEndpointModel
+    export MyGdeltTelevisionShowChartEndpointModel
+    export MyGdeltTelevisionStationChartEndpointModel
+    export MyGdeltTelevisionStationDetailsEndpointModel
+    export MyGdeltTelevisionTimelineVolumeEndpointModel
+    export MyGdeltTelevisionTimelineVolumeHeatmapEndpointModel
+    export MyGdeltTelevisionTimelineVolumeStreamEndpointModel
+    export MyGdeltTelevisionTimelineVolumeNormalizedEndpointModel
+    export MyGdeltTelevisionTrendingTopicsEndpointModel
+    export MyGdeltTelevisionWordCloudEndpointModel
+    export MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel
+    export MyGdeltTelevisionAIClipGalleryEndpointModel
+    export MyGdeltTelevisionAIShowChartEndpointModel
+    export MyGdeltTelevisionAIStationChartEndpointModel
+    export MyGdeltTelevisionAIStationDetailsEndpointModel
+    export MyGdeltTelevisionAITimelineVolumeEndpointModel
+    export MyGdeltTelevisionAITimelineVolumeHeatmapEndpointModel
+    export MyGdeltTelevisionAITimelineVolumeStreamEndpointModel
+    export MyGdeltTelevisionAITimelineVolumeNormalizedEndpointModel
+    export MyGdeltTelevisionAIVisualEntityDetailsEndpointModel
+    export MyGdeltTelevisionAIWordCloudAsrEndpointModel
+    export MyGdeltTelevisionAIWordCloudCapEndpointModel
+    export MyGdeltTelevisionAIWordCloudCapNlpEndpointModel
+    export MyGdeltTelevisionAIWordCloudOcrEndpointModel
+    export MyGdeltTelevisionAIWordCloudVisualEndpointModel
+    export MyGdeltGkgGeoJsonEndpointModel
 
     # GDELT 2.0 file feeds -
     export MyGdeltLatestFilesEndpointModel

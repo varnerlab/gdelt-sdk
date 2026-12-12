@@ -359,3 +359,452 @@ end
     # a JSON list where a JSON object is expected -
     @test_throws GdeltError process_articles_response_dataframe(MyGdeltDocArticleListEndpointModel, "[1, 2]")
 end
+
+# === CONTEXT 2.0, TV 2.0, TV AI, AND GKG GEOJSON 1.0 BELOW HERE ============= #
+
+const CONTEXT_ADDRESS = "https://api.gdeltproject.org/api/v2/context/context";
+const TV_ADDRESS = "https://api.gdeltproject.org/api/v2/tv/tv";
+const TVAI_ADDRESS = "https://api.gdeltproject.org/api/v2/tvai/tvai";
+const GEOJSON_ADDRESS = "https://api.gdeltproject.org/api/v1/gkg_geojson";
+
+const TIMELINE_COLUMNS = ["series", "date", "value"];
+const WORDCLOUD_COLUMNS = ["label", "count"];
+const TV_CLIP_COLUMNS = ["preview_url", "ia_show_id", "date", "station", "show", "show_date", "preview_thumb", "snippet"];
+const TVAI_CLIP_COLUMNS = ["iaClipUrl", "iaShowId", "date", "station", "show", "dateShow", "iaThumbnailUrl",
+    "ocr", "asr", "caption", "captionNlp", "visualEntities"];
+
+# every mode of the TV 2.0 API and of the TV AI API: the model, the address of
+# its API, the mode that its url sets, its fixture, the columns of its table,
+# and the group of fields that the model takes -
+#   :clips     the query, the search window, last24, maxrecords, and sort
+#   :timeline  the query, the search window, last24, datacomb, dateres, timelinesmooth, and timezoneadj
+#   :chart     the fields of :timeline but timelinesmooth
+#   :plain     the query, the search window, and last24
+#   :entities  maxrecords alone
+#   :none      no field
+# A :timeline or :chart mode of the TV 2.0 API also takes datanorm.
+const TELEVISION_MODES = [
+    (model = MyGdeltTelevisionClipGalleryEndpointModel, address = TV_ADDRESS, mode = "clipgallery", group = :clips,
+        fixture = "tv_clipgallery.json", columns = TV_CLIP_COLUMNS),
+    (model = MyGdeltTelevisionShowChartEndpointModel, address = TV_ADDRESS, mode = "showchart", group = :chart,
+        fixture = "tv_showchart.json", columns = ["show", "count"]),
+    (model = MyGdeltTelevisionStationChartEndpointModel, address = TV_ADDRESS, mode = "stationchart", group = :chart,
+        fixture = "tv_stationchart.json", columns = ["station", "count"]),
+    (model = MyGdeltTelevisionStationDetailsEndpointModel, address = TV_ADDRESS, mode = "stationdetails", group = :none,
+        fixture = "tv_stationdetails.json", columns = ["StationID", "Description", "Market", "Network", "StartDate", "EndDate"]),
+    (model = MyGdeltTelevisionTimelineVolumeEndpointModel, address = TV_ADDRESS, mode = "timelinevol", group = :timeline,
+        fixture = "tv_timelinevol.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionTimelineVolumeHeatmapEndpointModel, address = TV_ADDRESS, mode = "timelinevolheatmap", group = :timeline,
+        fixture = "tv_timelinevolheatmap.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionTimelineVolumeStreamEndpointModel, address = TV_ADDRESS, mode = "timelinevolstream", group = :timeline,
+        fixture = "tv_timelinevolstream.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionTimelineVolumeNormalizedEndpointModel, address = TV_ADDRESS, mode = "timelinevolnorm", group = :timeline,
+        fixture = "tv_timelinevolnorm.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionTrendingTopicsEndpointModel, address = TV_ADDRESS, mode = "trendingtopics", group = :none,
+        fixture = "tv_trendingtopics.json", columns = ["list", "station", "topic"]),
+    (model = MyGdeltTelevisionWordCloudEndpointModel, address = TV_ADDRESS, mode = "wordcloud", group = :plain,
+        fixture = "tv_wordcloud.json", columns = WORDCLOUD_COLUMNS),
+    (model = MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel, address = TVAI_ADDRESS, mode = "capnlpentitydetails", group = :entities,
+        fixture = "tvai_capnlpentitydetails.json", columns = ["mid", "label"]),
+    (model = MyGdeltTelevisionAIClipGalleryEndpointModel, address = TVAI_ADDRESS, mode = "clipgallery", group = :clips,
+        fixture = "tvai_clipgallery.json", columns = TVAI_CLIP_COLUMNS),
+    (model = MyGdeltTelevisionAIShowChartEndpointModel, address = TVAI_ADDRESS, mode = "showchart", group = :chart,
+        fixture = "tvai_showchart.json", columns = ["show", "count"]),
+    (model = MyGdeltTelevisionAIStationChartEndpointModel, address = TVAI_ADDRESS, mode = "stationchart", group = :chart,
+        fixture = "tvai_stationchart.json", columns = ["station", "count"]),
+    (model = MyGdeltTelevisionAIStationDetailsEndpointModel, address = TVAI_ADDRESS, mode = "stationdetails", group = :none,
+        fixture = "tvai_stationdetails.json", columns = ["StationID", "Label", "LabelLong"]),
+    (model = MyGdeltTelevisionAITimelineVolumeEndpointModel, address = TVAI_ADDRESS, mode = "timelinevol", group = :timeline,
+        fixture = "tvai_timelinevol.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionAITimelineVolumeHeatmapEndpointModel, address = TVAI_ADDRESS, mode = "timelinevolheatmap", group = :timeline,
+        fixture = "tvai_timelinevolheatmap.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionAITimelineVolumeStreamEndpointModel, address = TVAI_ADDRESS, mode = "timelinevolstream", group = :timeline,
+        fixture = "tvai_timelinevolstream.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionAITimelineVolumeNormalizedEndpointModel, address = TVAI_ADDRESS, mode = "timelinevolnorm", group = :timeline,
+        fixture = "tvai_timelinevolnorm.json", columns = TIMELINE_COLUMNS),
+    (model = MyGdeltTelevisionAIVisualEntityDetailsEndpointModel, address = TVAI_ADDRESS, mode = "visualentitydetails", group = :entities,
+        fixture = "tvai_visualentitydetails.json", columns = ["label"]),
+    (model = MyGdeltTelevisionAIWordCloudAsrEndpointModel, address = TVAI_ADDRESS, mode = "wordcloudasr", group = :plain,
+        fixture = "tvai_wordcloudasr.json", columns = WORDCLOUD_COLUMNS),
+    (model = MyGdeltTelevisionAIWordCloudCapEndpointModel, address = TVAI_ADDRESS, mode = "wordcloudcap", group = :plain,
+        fixture = "tvai_wordcloudcap.json", columns = WORDCLOUD_COLUMNS),
+    (model = MyGdeltTelevisionAIWordCloudCapNlpEndpointModel, address = TVAI_ADDRESS, mode = "wordcloudcapnlp", group = :plain,
+        fixture = "tvai_wordcloudcapnlp.json", columns = WORDCLOUD_COLUMNS),
+    (model = MyGdeltTelevisionAIWordCloudOcrEndpointModel, address = TVAI_ADDRESS, mode = "wordcloudocr", group = :plain,
+        fixture = "tvai_wordcloudocr.json", columns = WORDCLOUD_COLUMNS),
+    (model = MyGdeltTelevisionAIWordCloudVisualEndpointModel, address = TVAI_ADDRESS, mode = "wordcloudvisual", group = :plain,
+        fixture = "tvai_wordcloudvisual.json", columns = WORDCLOUD_COLUMNS),
+];
+
+@testset "TV 2.0 and TV AI: build and url of every mode" begin
+
+    client = GdeltClient();
+
+    @test length(TELEVISION_MODES) == 25
+    @testset "$(row.model)" for row ∈ TELEVISION_MODES
+
+        name = row.model;
+        @test name <: AbstractGdeltTelevisionEndpointModel
+        @test_throws ArgumentError build(name, (limit = 5,))                              # unknown key
+
+        # a model with a field is not complete before the build method sets the field -
+        if (row.group != :none && row.group != :entities)
+            @test_throws ArgumentError url(client, name())
+        end
+
+        # a mode that takes no field, and a mode that takes maxrecords alone -
+        if (row.group == :none || row.group == :entities)
+            @test url(client, build(name)) == row.address * "?mode=$(row.mode)&format=json"
+            @test url(client, build(name, NamedTuple())) == row.address * "?mode=$(row.mode)&format=json"
+            @test url(client, name()) == row.address * "?mode=$(row.mode)&format=json"
+            @test_throws ArgumentError build(name, (query = "x",))
+            @test_throws ArgumentError build(name, (timespan = "1d",))
+            if (row.group == :entities)
+                @test url(client, build(name, (maxrecords = 100,))) == row.address * "?mode=$(row.mode)&format=json&maxrecords=100"
+                @test_throws ArgumentError build(name, (maxrecords = 0,))
+                @test_throws ArgumentError build(name, (maxrecords = "5",))
+            else
+                @test_throws ArgumentError build(name, (maxrecords = 5,))
+            end
+            continue;
+        end
+
+        # the query alone is enough, and url sets the mode and the format -
+        start = row.address * "?query=x&mode=$(row.mode)&format=json";
+        model = build(name, (query = "inflation station:CNN",));
+        @test url(client, model) == row.address * "?query=inflation%20station%3ACNN&mode=$(row.mode)&format=json"
+        @test_throws ArgumentError build(name)                                            # query is required
+        @test_throws ArgumentError build(name, (query = " ",))
+
+        # the search window, and the newest 24 hours -
+        windowed = build(name, (query = "x", startdatetime = "20240901000000", enddatetime = "20240908000000"));
+        @test url(client, windowed) == start * "&startdatetime=20240901000000&enddatetime=20240908000000"
+        for unit ∈ ["h", "hours", "d", "days", "w", "weeks", "m", "months", "y", "years"]
+            @test url(client, build(name, (query = "x", timespan = "2" * unit))) == start * "&timespan=2" * unit
+        end
+        @test_throws ArgumentError build(name, (query = "x", timespan = "15min"))         # not a television unit
+        @test_throws ArgumentError build(name, (query = "x", timespan = "1d", enddatetime = "20240908000000"))
+        @test url(client, build(name, (query = "x", last24 = true))) == start * "&last24=yes"
+        @test url(client, build(name, (query = "x", last24 = false))) == start
+        @test_throws ArgumentError build(name, (query = "x", last24 = "yes"))
+
+        # a field that is changed after build is checked again by url -
+        model.query = "";
+        @test_throws ArgumentError url(client, model)
+
+        # the fields of the group of the mode, and the fields of the other groups -
+        if (row.group == :clips)
+            @test url(client, build(name, (query = "x", maxrecords = 3000, sort = "dateasc"))) == start * "&maxrecords=3000&sort=dateasc"
+            @test_throws ArgumentError build(name, (query = "x", maxrecords = 3001))
+            @test_throws ArgumentError build(name, (query = "x", sort = "tonedesc"))
+            @test_throws ArgumentError build(name, (query = "x", dateres = "day"))
+        elseif (row.group == :timeline || row.group == :chart)
+            shaped = build(name, (query = "x", datacomb = "combined", dateres = "day", timezoneadj = "-05:00"));
+            @test url(client, shaped) == start * "&datacomb=combined&dateres=day&timezoneadj=-05%3A00"
+            @test url(client, build(name, (query = "x", datacomb = "sep"))) == start * "&datacomb=sep"
+            @test url(client, build(name, (query = "x", timezoneadj = "+05:45"))) == start * "&timezoneadj=%2B05%3A45"
+            @test_throws ArgumentError build(name, (query = "x", dateres = "minute"))
+            @test_throws ArgumentError build(name, (query = "x", timezoneadj = "-5"))
+            @test_throws ArgumentError build(name, (query = "x", datacomb = "all"))
+            @test_throws ArgumentError build(name, (query = "x", datacomb = true))
+            @test_throws ArgumentError build(name, (query = "x", maxrecords = 5))
+
+            # the normalization is a field of the TV 2.0 API alone -
+            if (row.address == TV_ADDRESS)
+                @test url(client, build(name, (query = "x", datanorm = "raw"))) == start * "&datanorm=raw"
+                @test_throws ArgumentError build(name, (query = "x", datanorm = "percent"))
+            else
+                @test_throws ArgumentError build(name, (query = "x", datanorm = "raw"))
+            end
+
+            # the smoothing is a field of the timelines alone -
+            if (row.group == :timeline)
+                @test url(client, build(name, (query = "x", timelinesmooth = 30))) == start * "&timelinesmooth=30"
+                @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 31))
+            else
+                @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 5))
+            end
+        else
+            @test_throws ArgumentError build(name, (query = "x", maxrecords = 5))
+            @test_throws ArgumentError build(name, (query = "x", dateres = "day"))
+        end
+    end
+end
+
+"""
+    api_server(fixtures::Dict{String,String}, empty::Ref{Bool}) -> Tuple{HTTP.Server,String}
+
+Start a local server that answers a query API request with a fixture, or with
+`{}` while `empty[]` is `true`. The key of a fixture in `fixtures` is the path
+of the request, a space, and the `mode` that the request names, e.g.
+`"/api/v2/tv/tv clipgallery"`, because the TV 2.0 API and the TV AI API have
+modes of the same name.
+"""
+function api_server(fixtures::Dict{String,String}, empty::Ref{Bool})::Tuple{HTTP.Server,String}
+
+    function respond(request::HTTP.Request)::HTTP.Response
+        if (empty[] == true)
+            return HTTP.Response(200, "{}");
+        end
+        address = HTTP.URI(request.target);
+        key = address.path * " " * HTTP.queryparams(address)["mode"];
+        return HTTP.Response(200, fixture(fixtures[key]));
+    end
+
+    return start_server(respond);
+end
+
+@testset "TV 2.0 and TV AI: api returns the table of every mode" begin
+
+    fixtures = Dict{String,String}();
+    for row ∈ TELEVISION_MODES
+        fixtures[replace(row.address, "https://api.gdeltproject.org" => "") * " " * row.mode] = row.fixture;
+    end
+
+    empty = Ref(false);
+    server, base_url = api_server(fixtures, empty);
+    try
+        @testset "$(row.model)" for row ∈ TELEVISION_MODES
+
+            model = nothing;
+            if (row.group == :none || row.group == :entities)
+                model = build(row.model);
+            else
+                model = build(row.model, (query = "inflation station:CNN",));
+            end
+            parsed = JSON.parse(String(fixture(row.fixture)));
+
+            # the rows of the fixture, under the columns of the mode -
+            empty[] = false;
+            table = api(test_client(base_url), model);
+            @test table isa DataFrame
+            @test names(table) == row.columns
+            if (row.mode == "trendingtopics")
+                @test nrow(table) == 0                # every list of topics of the fixture is empty
+            else
+                @test nrow(table) == fixture_rows(parsed)
+                @test nrow(table) > 0
+            end
+
+            # GDELT answers {} when nothing matches: no rows, and the same columns of the same types -
+            empty[] = true;
+            nothing_found = api(test_client(base_url), model);
+            @test nrow(nothing_found) == 0
+            @test names(nothing_found) == row.columns
+            @test eltype.(eachcol(nothing_found)) == eltype.(eachcol(table))
+        end
+    finally
+        close(server);
+    end
+end
+
+@testset "TV 2.0 and TV AI: the values of the clips, the stations, the charts, and the entities" begin
+
+    # the clips of the TV 2.0 API -
+    body = String(fixture("tv_clipgallery.json"));
+    clips = JSON.parse(body)["clips"];
+    table = process_clips_response_dataframe(MyGdeltTelevisionClipGalleryEndpointModel, body);
+    @test table.preview_url[1] == clips[1]["preview_url"]
+    @test table.snippet[5] == clips[5]["snippet"]
+    @test eltype(table.date) == DateTime && eltype(table.show_date) == DateTime
+    @test table.date[1] == DateTime(clips[1]["date"], dateformat"yyyy-mm-ddTHH:MM:SSZ")
+    @test metadata(table, "title") == "inflation station:CNN"
+
+    # the clips of the TV AI API have other keys -
+    body = String(fixture("tvai_clipgallery.json"));
+    clips = JSON.parse(body)["clips"];
+    table = process_clips_response_dataframe(MyGdeltTelevisionAIClipGalleryEndpointModel, body);
+    @test table.iaClipUrl[1] == clips[1]["iaClipUrl"]
+    @test table.ocr[1] == clips[1]["ocr"]
+    @test eltype(table.dateShow) == DateTime
+
+    # the stations: the TV 2.0 API gives the first and the last day of each station -
+    body = String(fixture("tv_stationdetails.json"));
+    stations = JSON.parse(body)["station_details"];
+    table = process_stations_response_dataframe(MyGdeltTelevisionStationDetailsEndpointModel, body);
+    @test table.StationID[1] == stations[1]["StationID"]
+    @test eltype(table.StartDate) == DateTime
+    @test table.EndDate[1] == DateTime(stations[1]["EndDate"], dateformat"yyyymmddTHHMMSSZ")
+    table = process_stations_response_dataframe(MyGdeltTelevisionAIStationDetailsEndpointModel, String(fixture("tvai_stationdetails.json")));
+    @test table.StationID == ["KGO", "KPIX", "KNTV", "CNN", "MSNBC", "FOXNEWS", "BBCNEWS"]
+    @test table.Label[1] == "ABC"
+
+    # the charts: a share or a count for each show or station, and what GDELT says about the query -
+    body = String(fixture("tv_showchart.json"));
+    shows = JSON.parse(body)["showchart"];
+    table = process_chart_response_dataframe(MyGdeltTelevisionShowChartEndpointModel, body);
+    @test table.show[1] == shows[1]["show"]
+    @test table.count[1] == shows[1]["count"]
+    @test eltype(table.count) == Float64
+    @test metadata(table, "date_resolution") == "hour"
+    table = process_chart_response_dataframe(MyGdeltTelevisionAIStationChartEndpointModel, String(fixture("tvai_stationchart.json")));
+    @test table.station == ["CNN"]
+    @test table.count == [526.0]
+
+    # the entities that the capnlp and the visual operators of the TV AI API search for -
+    table = process_entities_response_dataframe(MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel, String(fixture("tvai_capnlpentitydetails.json")));
+    @test table.mid[1] == "/m/09c7w0" && table.label[1] == "U.S."
+    table = process_entities_response_dataframe(MyGdeltTelevisionAIVisualEntityDetailsEndpointModel, String(fixture("tvai_visualentitydetails.json")));
+    @test table.label[1] == "person"
+
+    # a word cloud keeps what GDELT says about the query -
+    cloud = process_wordcloud_response_dataframe(MyGdeltTelevisionWordCloudEndpointModel, String(fixture("tv_wordcloud.json")));
+    @test metadata(cloud, "title") == "inflation station:CNN"
+
+    # a handler that is given a model of another endpoint has no list to read -
+    @test_throws ArgumentError process_clips_response_dataframe(MyGdeltDocArticleListEndpointModel, "{}")
+
+    # a plain-text error that GDELT sends with HTTP 200 -
+    @test_throws GdeltError process_clips_response_dataframe(MyGdeltTelevisionClipGalleryEndpointModel, "Invalid station.")
+end
+
+@testset "TV 2.0: the trending topics" begin
+
+    model = MyGdeltTelevisionTrendingTopicsEndpointModel;
+
+    # the fixture: every list of topics is empty, and the time of the lists is in the metadata -
+    table = process_trending_topics_response_dataframe(model, String(fixture("tv_trendingtopics.json")));
+    @test nrow(table) == 0
+    @test metadata(table, "DateGenerated") == JSON.parse(String(fixture("tv_trendingtopics.json")))["DateGenerated:"]
+
+    # one row per topic: the two overall lists have no station -
+    body = """{"DateGenerated:": "20261212T133000Z",
+        "OverallTrendingTopics": ["budget", "storm"],
+        "StationTrendingTopics": [{"Station": "CNN", "Topics": ["vote"]}, {"Station": "CNBC", "Topics": []}],
+        "StationTopTopics": [{"Station": "CNN", "Topics": ["senate", "court"]}],
+        "OverallTrendingPhrases": ["rate cut"]}""";
+    table = process_trending_topics_response_dataframe(model, body);
+    @test names(table) == ["list", "station", "topic"]
+    @test table.list == ["OverallTrendingTopics", "OverallTrendingTopics", "StationTrendingTopics",
+        "StationTopTopics", "StationTopTopics", "OverallTrendingPhrases"]
+    @test isequal(table.station, [missing, missing, "CNN", "CNN", "CNN", missing])
+    @test table.topic == ["budget", "storm", "vote", "senate", "court", "rate cut"]
+
+    # a list that is not a list -
+    @test_throws GdeltError process_trending_topics_response_dataframe(model, "{\"OverallTrendingTopics\": 5}")
+end
+
+@testset "Context 2.0" begin
+
+    name = MyGdeltContextArticleListEndpointModel;
+    client = GdeltClient();
+    start = CONTEXT_ADDRESS * "?query=x&mode=artlist&format=json";
+
+    @test name <: AbstractGdeltContextEndpointModel
+    model = build(name, (query = "inflation", timespan = "1d", maxrecords = 3, isquote = true, searchlang = "spanish", sort = "datedesc"));
+    @test url(client, model) == CONTEXT_ADDRESS * "?query=inflation&mode=artlist&format=json&timespan=1d&maxrecords=3&isquote=1&searchlang=spanish&sort=datedesc"
+    @test url(client, build(name, (query = "x", isquote = false))) == start
+    @test url(client, build(name, (query = "x", startdatetime = "20261210000000", enddatetime = "20261211000000"))) ==
+        start * "&startdatetime=20261210000000&enddatetime=20261211000000"
+
+    @test_throws ArgumentError build(name)                                                # query is required
+    @test_throws ArgumentError build(name, (query = "x", limit = 5))                      # unknown key
+    @test_throws ArgumentError build(name, (query = "x", maxrecords = 201))               # 1 to 200
+    @test_throws ArgumentError build(name, (query = "x", sort = "tonedesc"))              # datedesc or dateasc
+    @test_throws ArgumentError build(name, (query = "x", isquote = 1))                    # true or false
+    @test_throws ArgumentError build(name, (query = "x", searchlang = " "))
+    @test_throws ArgumentError build(name, (query = "x", timespan = "1y"))                # not a Context 2.0 unit
+    @test_throws ArgumentError url(client, name())                                        # never built
+
+    # api: one row per sentence that matches the query -
+    server, base_url = api_server(Dict("/api/v2/context/context artlist" => "context_artlist.json"), Ref(false));
+    try
+        sentences = JSON.parse(String(fixture("context_artlist.json")))["articles"];
+        table = api(test_client(base_url), build(name, (query = "inflation",)));
+        @test names(table) == ["url", "title", "seendate", "socialimage", "domain", "language", "isquote", "sentence", "context"]
+        @test nrow(table) == length(sentences)
+        @test table.sentence[1] == sentences[1]["sentence"]
+        @test table.context[3] == sentences[3]["context"]
+        @test eltype(table.seendate) == DateTime
+        @test eltype(table.isquote) == Int64
+        @test table.isquote[1] == sentences[1]["isquote"]
+    finally
+        close(server);
+    end
+
+    # GDELT answers {} when nothing matches -
+    nothing_found = process_context_articles_response_dataframe(name, "{}");
+    @test nrow(nothing_found) == 0
+    @test names(nothing_found) == ["url", "title", "seendate", "socialimage", "domain", "language", "isquote", "sentence", "context"]
+end
+
+@testset "GKG GeoJSON 1.0" begin
+
+    name = MyGdeltGkgGeoJsonEndpointModel;
+    client = GdeltClient();
+
+    @test name <: AbstractGdeltGeoEndpointModel
+
+    # url writes the parameter names in upper case, and keeps the commas of a list -
+    model = build(name, (query = "lang:Arabic,FOOD_SECURITY", timespan = 1440, outputtype = 1,
+        outputfields = "name,url,tone", gcamvar = "c8.3", maxrows = 100));
+    @test url(client, model) == GEOJSON_ADDRESS *
+        "?QUERY=lang%3AArabic,FOOD_SECURITY&TIMESPAN=1440&OUTPUTTYPE=1&OUTPUTFIELDS=name,url,tone&GCAMVAR=c8.3&MAXROWS=100"
+
+    # no field is required: GDELT then returns every location of the last hour -
+    @test url(client, build(name)) == GEOJSON_ADDRESS
+    @test url(client, build(name, (query = "geoname:Texas, United States",))) == GEOJSON_ADDRESS * "?QUERY=geoname%3ATexas,%20United%20States"
+
+    @test_throws ArgumentError build(name, (mode = "artlist",))                           # unknown key
+    @test_throws ArgumentError build(name, (query = " ",))
+    @test_throws ArgumentError build(name, (timespan = 14,))                              # 15 to 1440 minutes
+    @test_throws ArgumentError build(name, (timespan = 1441,))
+    @test_throws ArgumentError build(name, (timespan = "1d",))                            # a number of minutes
+    @test_throws ArgumentError build(name, (outputtype = 3,))                             # 1 or 2
+    @test_throws ArgumentError build(name, (outputfields = "name,title",))                # title is not a field
+    @test_throws ArgumentError build(name, (outputfields = "",))
+    @test_throws ArgumentError build(name, (maxrows = 0,))                                # 1 to 250000
+    @test_throws ArgumentError build(name, (maxrows = 250001,))
+    @test_throws ArgumentError url(client, name())                                        # never built
+    model.timespan = 5;
+    @test_throws ArgumentError url(client, model)
+
+    # api: one row per feature, with the coordinates and each property as a column -
+    targets = String[];
+    answer = Ref(fixture("gkg_geojson.json"));
+    server, base_url = start_server() do request
+        push!(targets, request.target);
+        return HTTP.Response(200, answer[]);
+    end
+    try
+        features = JSON.parse(String(fixture("gkg_geojson.json")))["features"];
+        request = build(name, (query = "ECON_INFLATION", timespan = 1440, outputfields = "name,url"));
+        table = api(test_client(base_url), request);
+        @test targets[1] == "/api/v1/gkg_geojson?QUERY=ECON_INFLATION&TIMESPAN=1440&OUTPUTFIELDS=name,url"
+        @test names(table) == ["longitude", "latitude", "urlpubtimedate", "name", "url"]
+        @test nrow(table) == length(features)
+        @test eltype(table.longitude) == Float64 && eltype(table.latitude) == Float64
+        @test table.longitude[1] == features[1]["geometry"]["coordinates"][1]
+        @test table.latitude[1] == features[1]["geometry"]["coordinates"][2]
+        @test table.name[1] == features[1]["properties"]["name"]
+        @test table.url[end] == features[end]["properties"]["url"]
+        @test eltype(table.urlpubtimedate) == DateTime
+        @test table.urlpubtimedate[1] == DateTime(features[1]["properties"]["urlpubtimedate"], dateformat"yyyy-mm-ddTHH:MM:SSZ")
+
+        # no features: no rows, and the two columns of the coordinates -
+        answer[] = Vector{UInt8}("{\"type\": \"FeatureCollection\", \"features\": []}");
+        nothing_found = api(test_client(base_url), request);
+        @test nrow(nothing_found) == 0
+        @test names(nothing_found) == ["longitude", "latitude"]
+        @test eltype(nothing_found.longitude) == Float64
+    finally
+        close(server);
+    end
+
+    # a property that some features lack is missing there, and a number stays a number -
+    body = """{"type": "FeatureCollection", "features": [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [10.5, -3]}, "properties": {"name": "A", "urltone": -1.5}},
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [0, 45.25]}, "properties": {"name": "B", "urltone": 2, "geores": 3}}]}""";
+    table = process_geojson_response_dataframe(name, body);
+    @test names(table) == ["longitude", "latitude", "name", "urltone", "geores"]
+    @test table.longitude == [10.5, 0.0] && table.latitude == [-3.0, 45.25]
+    @test table.urltone == [-1.5, 2.0]
+    @test isequal(table.geores, [missing, 3])
+
+    # an answer whose form GDELT changed, and a plain-text error -
+    @test_throws GdeltError process_geojson_response_dataframe(name, "{\"features\": [{\"properties\": {\"name\": \"A\"}}]}")
+    @test_throws GdeltError process_geojson_response_dataframe(name, "{\"features\": 5}")
+    @test_throws GdeltError process_geojson_response_dataframe(name, "Timespan too long.")
+end
+
+# === CONTEXT 2.0, TV 2.0, TV AI, AND GKG GEOJSON 1.0 ABOVE HERE ============= #
