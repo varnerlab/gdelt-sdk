@@ -179,7 +179,7 @@ This endpoint returns the three files of the newest batch: the events file, the
 mentions file, and the GKG file. GDELT rewrites the list every 15 minutes.
 
 ### Fields
-- `translated::Bool`: `true` asks for the newest batch of the translated articles, `GET /gdeltv2/lastupdate-translation.txt`. The default is `false`.
+- `translated::Bool`: The value `true` asks for the newest batch of the translated articles, `GET /gdeltv2/lastupdate-translation.txt`. The default is `false`.
 
 ### Constructors
 - `MyGdeltLatestFilesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -206,7 +206,7 @@ window: the [`api`](@ref) method then saves the list to a temporary file and
 reads the file line by line, so the whole list is never held in memory.
 
 ### Fields
-- `translated::Bool`: `true` asks for the list of the files of the translated articles, `GET /gdeltv2/masterfilelist-translation.txt`. The default is `false`.
+- `translated::Bool`: The value `true` asks for the list of the files of the translated articles, `GET /gdeltv2/masterfilelist-translation.txt`. The default is `false`.
 - `start::Union{Nothing,DateTime}`: keep the files whose time is `start` or later, in UTC. Optional; `nothing` keeps the files from the first one on.
 - `stop::Union{Nothing,DateTime}`: keep the files whose time is `stop` or earlier, in UTC. Optional; `nothing` keeps the files up to the newest one.
 
@@ -237,7 +237,7 @@ quarter hour, one row per event, with the columns [`GDELT_EVENT_COLUMNS`](@ref).
 
 ### Fields
 - `stamp::String`: the quarter hour of the batch, as 14 digits `yyyymmddHHMMSS` in UTC, e.g. `"20261212141500"`. The `name` column of the latest-files list starts with the stamp.
-- `translated::Bool`: `true` asks for the events of the translated articles, `GET /gdeltv2/<stamp>.translation.export.CSV.zip`. The default is `false`.
+- `translated::Bool`: The value `true` asks for the events of the translated articles, `GET /gdeltv2/<stamp>.translation.export.CSV.zip`. The default is `false`.
 
 ### Constructors
 - `MyGdeltEventsFileEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -262,7 +262,7 @@ hour, one row per mention, with the columns [`GDELT_MENTION_COLUMNS`](@ref).
 
 ### Fields
 - `stamp::String`: the quarter hour of the batch, as 14 digits `yyyymmddHHMMSS` in UTC, e.g. `"20261212141500"`.
-- `translated::Bool`: `true` asks for the mentions in the translated articles, `GET /gdeltv2/<stamp>.translation.mentions.CSV.zip`. The default is `false`.
+- `translated::Bool`: The value `true` asks for the mentions in the translated articles, `GET /gdeltv2/<stamp>.translation.mentions.CSV.zip`. The default is `false`.
 
 ### Constructors
 - `MyGdeltMentionsFileEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -288,7 +288,7 @@ each article. The columns are [`GDELT_GKG_COLUMNS`](@ref).
 
 ### Fields
 - `stamp::String`: the quarter hour of the batch, as 14 digits `yyyymmddHHMMSS` in UTC, e.g. `"20261212141500"`.
-- `translated::Bool`: `true` asks for the translated articles, `GET /gdeltv2/<stamp>.translation.gkg.csv.zip`. The default is `false`.
+- `translated::Bool`: The value `true` asks for the translated articles, `GET /gdeltv2/<stamp>.translation.gkg.csv.zip`. The default is `false`.
 
 ### Constructors
 - `MyGdeltGkgFileEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,

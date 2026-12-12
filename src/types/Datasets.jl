@@ -850,7 +850,7 @@ A file from before the evening of 2016-02-12 has the first 9 columns only.
 
 ### Fields
 - `stamp::String`: the quarter hour of the file, as 14 digits `yyyymmddHHMMSS` in UTC, e.g. `"20220222160000"`.
-- `translated::Bool`: `true` asks for the images of the articles that GDELT translated into English, `GET /gdeltv2_cloudvision/<stamp>.translation.imagetags.csv.gz`. GDELT published those files until 2016-10-01. The default is `false`.
+- `translated::Bool`: The value `true` asks for the images of the articles that GDELT translated into English, `GET /gdeltv2_cloudvision/<stamp>.translation.imagetags.csv.gz`. GDELT published those files until 2016-10-01. The default is `false`.
 
 ### Constructors
 - `MyGdeltVisualGkgFileEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
