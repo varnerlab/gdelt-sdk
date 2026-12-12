@@ -1,0 +1,5 @@
+Image	2198300
+News	2136894
+Photograph	1027341
+United States of America	659847
+Speech	649292

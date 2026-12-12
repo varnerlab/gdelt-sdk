@@ -1,0 +1,5 @@
+AF	Afghanistan
+AX	Akrotiri Sovereign Base Area
+AL	Albania
+AG	Algeria
+AQ	American Samoa

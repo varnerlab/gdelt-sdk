@@ -1,0 +1,3 @@
+http://data.gdeltproject.org/gdeltv3/web/ngrams/20261212151500.1gram.txt.gz
+http://data.gdeltproject.org/gdeltv3/web/ngrams/20261212151500.2gram.txt.gz
+http://data.gdeltproject.org/gdeltv3/web/ngrams/20261212151500.chargram.txt.gz

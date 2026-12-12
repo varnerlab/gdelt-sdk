@@ -1,0 +1,5 @@
+afr	Afrikaans
+sqi	Albanian
+ara	Arabic
+hye	Armenian
+axe	Azerbaijani

@@ -73,6 +73,69 @@ const _GDELT_V1_GKG_COUNT_NUMBERS = Dict{String,DataType}(
     "DATE" => Int64, "NUMARTS" => Int64, "NUMBER" => Int64, "GEO_TYPE" => Int64,
     "GEO_LAT" => Float64, "GEO_LONG" => Float64);
 
+# The columns of the tab-delimited files of the other datasets that hold
+# numbers. The HOUR of an ngram file stays text, so that "0010" keeps its zeros.
+const _GDELT_FRONTPAGE_GRAPH_NUMBERS = Dict{String,DataType}(
+    "DATE" => Int64, "LinkID" => Int64, "LinkPercentMaxID" => Float64);
+const _GDELT_NGRAM_NUMBERS = Dict{String,DataType}(
+    "DATE" => Int64, "CHARLEN" => Int64, "COUNT" => Int64);
+const _GDELT_VISUAL_GKG_NUMBERS = Dict{String,DataType}("DATE" => Int64);
+
+# The columns of the lookup tables, which have no header row, and the columns
+# among them that hold numbers. The GCAM codebook has a header row, and its
+# columns are GDELT_GCAM_COLUMNS.
+const _GDELT_THEME_LOOKUP_COLUMNS = ["theme", "count"];
+const _GDELT_CODE_LOOKUP_COLUMNS = ["code", "name"];
+const _GDELT_TAG_LOOKUP_COLUMNS = ["tag", "count"];
+const _GDELT_LOOKUP_NUMBERS = Dict{String,DataType}("count" => Int64);
+const _GDELT_GCAM_NUMBERS = Dict{String,DataType}("DictionaryID" => Int64, "DimensionID" => Int64);
+
+"""
+    _file_columns(model::Type) -> Vector{String}
+
+The names of the columns of the tab-delimited file, or of the lookup table,
+that the endpoint `model` returns. One handler serves every such endpoint, and
+reads the columns of each endpoint from the methods of this function.
+
+### Throws
+- `ArgumentError`: when `model` is not an endpoint of a tab-delimited file of the other datasets, or of a lookup table.
+"""
+function _file_columns(model::Type)::Vector{String}
+
+    throw(ArgumentError("$(model) is not the model of a tab-delimited file of the other datasets, " *
+        "or of a lookup table, so this handler does not know the columns of its response."));
+end
+
+_file_columns(::Type{MyGdeltFrontpageGraphFileEndpointModel}) = GDELT_FRONTPAGE_GRAPH_COLUMNS;
+_file_columns(::Type{MyGdeltWebNGramsFileEndpointModel}) = GDELT_WEB_NGRAM_COLUMNS;
+_file_columns(::Type{MyGdeltWebCharGramsFileEndpointModel}) = GDELT_WEB_CHARGRAM_COLUMNS;
+_file_columns(::Type{MyGdeltTelevisionNGramsFileEndpointModel}) = GDELT_TV_NGRAM_COLUMNS;
+_file_columns(::Type{MyGdeltTelevisionNGrams2FileEndpointModel}) = GDELT_TV_NGRAM2_COLUMNS;
+_file_columns(::Type{MyGdeltRadioNGramsFileEndpointModel}) = GDELT_RADIO_NGRAM_COLUMNS;
+_file_columns(::Type{MyGdeltThemesLookupEndpointModel}) = _GDELT_THEME_LOOKUP_COLUMNS;
+_file_columns(::Type{MyGdeltCountriesLookupEndpointModel}) = _GDELT_CODE_LOOKUP_COLUMNS;
+_file_columns(::Type{MyGdeltLanguagesLookupEndpointModel}) = _GDELT_CODE_LOOKUP_COLUMNS;
+_file_columns(::Type{MyGdeltImageTagsLookupEndpointModel}) = _GDELT_TAG_LOOKUP_COLUMNS;
+_file_columns(::Type{MyGdeltImageWebTagsLookupEndpointModel}) = _GDELT_TAG_LOOKUP_COLUMNS;
+_file_columns(::Type{MyGdeltGcamCodebookLookupEndpointModel}) = GDELT_GCAM_COLUMNS;
+
+"""
+    _file_numbers(model::Type) -> Dict{String,DataType}
+
+The columns that hold numbers in the tab-delimited file, or in the lookup
+table, that the endpoint `model` returns: the name of each column, and `Int64`
+or `Float64`. An endpoint with no method of its own has the columns of an
+ngram file.
+"""
+function _file_numbers(model::Type)::Dict{String,DataType}
+
+    return _GDELT_NGRAM_NUMBERS;
+end
+
+_file_numbers(::Type{MyGdeltFrontpageGraphFileEndpointModel}) = _GDELT_FRONTPAGE_GRAPH_NUMBERS;
+_file_numbers(::Type{T}) where T <: AbstractGdeltLookupEndpointModel = _GDELT_LOOKUP_NUMBERS;
+_file_numbers(::Type{MyGdeltGcamCodebookLookupEndpointModel}) = _GDELT_GCAM_NUMBERS;
+
 """
     _json_body(model::Type, body::String) -> Dict{String,Any}
 
@@ -645,6 +708,116 @@ function process_v1_gkg_counts_file_response_dataframe(model::Type, body::Vector
     return _parse_columns!(table, _GDELT_V1_GKG_COUNT_NUMBERS);
 end
 
+"""
+    process_json_lines_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a JSON-lines file of a GDELT dataset into a table with one row per line.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a gzipped file with one JSON object per line.
+
+### Returns
+- `DataFrame`: one row per line of the file, and one column per key, in the order in which the keys first appear in the file. So the keys of the file are the names of the columns, and the docstring of each model lists them.
+
+  A row has `missing` in the column of a key that its line lacks, and in the column of a key whose value is `null`. A column whose values are all text is `String`, a column of whole numbers is `Int64`, a column of other numbers is `Float64`, and a column of `true` and `false` is `Bool`, each joined with `Missing` when a row lacks the value. A nested value, a list or an object, is kept as the JSON parser read it, in a column of the type `Any`.
+
+  A line that is not a JSON object is left out, and `metadata(table, "malformed_rows")` gives the number of such lines. A file with no lines gives a table with no rows and no columns. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+"""
+function process_json_lines_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    return _json_lines_table(_valid_text(_gunzip(body)));
+end
+
+"""
+    process_tabbed_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a tab-delimited file of a GDELT dataset into a table with one row per line.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, which names the columns of the file: the Global Frontpage Graph, the Web News NGrams, the Television News NGrams, the Television News NGrams 2.0, or the Radio News NGrams.
+- `body::Vector{UInt8}`: the response body, a gzipped tab-delimited file with no header row.
+
+### Returns
+- `DataFrame`: one row per line of the file, with the columns of the dataset, e.g. [`GDELT_WEB_NGRAM_COLUMNS`](@ref) for a `MyGdeltWebNGramsFileEndpointModel`. The docstring of each model names its constant. A column that holds a number is `Union{Missing,Int64}` or `Union{Missing,Float64}`: `DATE`, `COUNT`, `CHARLEN`, `LinkID`, and `LinkPercentMaxID`. Every other column is a `String`.
+
+  A row with another number of fields than the columns is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. A file with no rows gives a table with no rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `model` is not one of the models listed under Arguments.
+"""
+function process_tabbed_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    columns = _file_columns(model);
+    table = _tabbed_table(_valid_text(_gunzip(body)), columns);
+
+    return _parse_columns!(table, _file_numbers(model));
+end
+
+"""
+    process_visual_gkg_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a file of the Visual Global Knowledge Graph (VGKG) into a table with one row per image.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a gzipped tab-delimited file with no header row.
+
+### Returns
+- `DataFrame`: one row per image, with the 12 columns of [`GDELT_VISUAL_GKG_COLUMNS`](@ref). A file from before the evening of 2016-02-12 has 9 fields in a row, and gives the first 9 columns. The handler tells the two apart by the number of fields in the first row. The column `DATE` is `Union{Missing,Int64}`. Every other column is a `String`, and a column that holds a delimited list, e.g. `Labels`, stays as GDELT wrote it.
+
+  A row with another number of fields than the first row is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+"""
+function process_visual_gkg_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_gunzip(body));
+
+    # an early file has 9 fields in a row: no LangHints, WidthHeight, or RawJSON -
+    columns = GDELT_VISUAL_GKG_COLUMNS;
+    if (_field_count(text) == 9)
+        columns = GDELT_VISUAL_GKG_COLUMNS[1:9];
+    end
+    table = _tabbed_table(text, columns);
+
+    return _parse_columns!(table, _GDELT_VISUAL_GKG_NUMBERS);
+end
+
+"""
+    process_lookup_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn a GDELT lookup table into a table with one row per entry.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request, which names the columns of the lookup table.
+- `body::String`: the response body, a tab-delimited table.
+
+### Returns
+- `DataFrame`: one row per entry, with the columns of the lookup table:
+    - `MyGdeltThemesLookupEndpointModel`: `theme::String` and `count::Union{Missing,Int64}`.
+    - `MyGdeltCountriesLookupEndpointModel` and `MyGdeltLanguagesLookupEndpointModel`: `code::String` and `name::String`.
+    - `MyGdeltImageTagsLookupEndpointModel` and `MyGdeltImageWebTagsLookupEndpointModel`: `tag::String` and `count::Union{Missing,Int64}`.
+    - `MyGdeltGcamCodebookLookupEndpointModel`: the 8 columns of [`GDELT_GCAM_COLUMNS`](@ref), where `DictionaryID` and `DimensionID` are `Union{Missing,Int64}` and every other column is a `String`. The header row of the codebook is not a row of the table.
+
+  A row with another number of fields than the columns is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8, which the GCAM codebook holds, are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `model` is not the model of a lookup table.
+- `GdeltError`: when the first row of the GCAM codebook is not the header row of [`GDELT_GCAM_COLUMNS`](@ref).
+"""
+function process_lookup_response_dataframe(model::Type, body::String)::DataFrame
+
+    columns = _file_columns(model);
+    text = _valid_text(Vector{UInt8}(body));
+
+    # the GCAM codebook is the one lookup table that starts with a header row -
+    if (model === MyGdeltGcamCodebookLookupEndpointModel)
+        text = _without_header(text, columns);
+    end
+    table = _tabbed_table(text, columns);
+
+    return _parse_columns!(table, _file_numbers(model));
+end
+
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT BELOW HERE ======================== #
@@ -697,5 +870,75 @@ _default_handler(m::Type{MyGdeltV1GkgFileEndpointModel}, r::Vector{UInt8}) =
     process_v1_gkg_file_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltV1GkgCountsFileEndpointModel}, r::Vector{UInt8}) =
     process_v1_gkg_counts_file_response_dataframe(m, r);
+
+# the graphs that GDELT writes each minute -
+_default_handler(m::Type{MyGdeltQuotationGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltEmbeddedMetadataGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltRelationshipGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDifferenceGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltWebNGrams3FileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltArticleListFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+
+# the Global Frontpage Graph, the Global Geographic Graph, and the Global Entity Graph -
+_default_handler(m::Type{MyGdeltFrontpageGraphLatestFilesEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltFrontpageGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltGeographicGraphFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltGeographicGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltEntityGraphFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltEntityGraphFileEndpointModel}, r::Vector{UInt8}) =
+    process_json_lines_file_response_dataframe(m, r);
+
+# the Web NGrams, and the ngrams of television and radio news -
+_default_handler(m::Type{MyGdeltWebNGramsLatestFilesEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltWebNGramsFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltWebNGramsFileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltWebCharGramsFileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionNGramsFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionNGramsFileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionNGrams2FileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltTelevisionNGrams2FileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltRadioNGramsFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltRadioNGramsFileEndpointModel}, r::Vector{UInt8}) =
+    process_tabbed_file_response_dataframe(m, r);
+
+# the Visual Global Knowledge Graph -
+_default_handler(m::Type{MyGdeltVisualGkgLatestFilesEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltVisualGkgFileEndpointModel}, r::Vector{UInt8}) =
+    process_visual_gkg_file_response_dataframe(m, r);
+
+# the lookup tables -
+_default_handler(m::Type{MyGdeltThemesLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltCountriesLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltLanguagesLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltImageTagsLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltImageWebTagsLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltGcamCodebookLookupEndpointModel}, r::String) =
+    process_lookup_response_dataframe(m, r);
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT ABOVE HERE ======================== #

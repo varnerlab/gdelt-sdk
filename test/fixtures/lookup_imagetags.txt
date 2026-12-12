@@ -1,0 +1,5 @@
+person	65791693
+profession	33553949
+vehicle	25342998
+sports	17180851
+speech	16976988

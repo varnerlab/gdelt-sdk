@@ -1,0 +1,1 @@
+30764037 3bec492770c12467af7955513973891c http://data.gdeltproject.org/gdeltv2_cloudvision/20220222160000.imagetags.csv.gz

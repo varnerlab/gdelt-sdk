@@ -231,10 +231,20 @@ The start of the period that a GDELT file covers, in UTC, read from the digits
 that start the name of the file: 14 digits `yyyymmddHHMMSS`, 8 digits
 `yyyymmdd` for a file of a day, 6 digits `yyyymm` for a file of a month, or 4
 digits `yyyy` for a file of a year. A name that holds a range of years, e.g.
-`GDELT.MASTERREDUCEDV2.1979-2013.zip`, has the time of the first year. The
-function returns `nothing` for any other name.
+`GDELT.MASTERREDUCEDV2.1979-2013.zip`, has the time of the first year. A file of
+one show of television or radio news, e.g.
+`BBC_World_Service_20200601_000000.1gram.txt.gz`, has the time that the show
+started, which follows the name of the station. The function returns `nothing`
+for any other name.
 """
 function _file_time(name::AbstractString)::Union{Nothing,DateTime}
+
+    # a file of one show is named for the station, the day, and the time that
+    # the show started, e.g. BBC_World_Service_20200601_000000.1gram.txt.gz -
+    show = match(r"_([0-9]{8})_([0-9]{6})", name);
+    if (isnothing(show) == false)
+        return tryparse(DateTime, show.captures[1] * show.captures[2], _GDELT_STAMP_FORMAT);
+    end
 
     # the digits that start the name -
     found = match(r"^[0-9]+", name);
@@ -399,5 +409,145 @@ function _joined_list_text(md5_text::String, size_text::String, folder_url::Stri
 end
 
 # === A FILE LIST ABOVE HERE ================================================= #
+
+# === A JSON-LINES TABLE BELOW HERE ========================================== #
+"""
+    _json_object(line::AbstractString) -> Union{Nothing,OrderedDict{String,Any}}
+
+The JSON object that `line` holds, with its keys in the order of the line, or
+`nothing` when `line` is not JSON or is JSON of another kind, e.g. a list.
+"""
+function _json_object(line::AbstractString)::Union{Nothing,OrderedDict{String,Any}}
+
+    record = nothing;
+    try
+        record = JSON.parse(line; dicttype = OrderedDict{String,Any});
+    catch
+        return nothing;
+    end
+
+    if (isa(record, OrderedDict{String,Any}) == false)
+        return nothing;
+    end
+
+    return record;
+end
+
+"""
+    _narrowed_column(values::Vector{Any}) -> Vector
+
+The values of one column of a JSON-lines table, in a vector of the narrowest
+type that holds them. A column whose values are all text is `String`, and
+likewise for `Int64`, `Float64`, and `Bool`. A column that holds whole numbers
+and other numbers is `Float64`. The type is joined with `Missing` when a value
+is `missing`. A column of nested values, of values of several kinds, or of
+`missing` alone stays a `Vector{Any}`.
+"""
+function _narrowed_column(values::Vector{Any})::Vector
+
+    # the types of the values that are not missing -
+    kinds = Set{DataType}();
+    has_missing = false;
+    for value ∈ values
+        if (ismissing(value) == true)
+            has_missing = true;
+        else
+            push!(kinds, typeof(value));
+        end
+    end
+
+    # one type, or whole numbers together with other numbers -
+    kind = Any;
+    if (length(kinds) == 1)
+        kind = only(kinds);
+    elseif (kinds == Set{DataType}([Int64, Float64]))
+        kind = Float64;
+    end
+
+    # a nested value, or values of several kinds: the column stays as it is -
+    if (in(kind, [String, Int64, Float64, Bool]) == false)
+        return values;
+    end
+
+    column = Vector{kind}();
+    if (has_missing == true)
+        column = Vector{Union{Missing,kind}}();
+    end
+    for value ∈ values
+        push!(column, value);
+    end
+
+    return column;
+end
+
+"""
+    _json_lines_table(text::String) -> DataFrame
+
+The table of a JSON-lines GDELT file: one row per line of `text` that holds a
+JSON object, and one column per key. The columns are in the order in which the
+keys first appear in `text`. A row has `missing` in the column of a key that its
+line lacks, and in the column of a key whose value is `null`. A nested value, a
+list or an object, is kept as the JSON parser read it, and an object keeps the
+order of its keys. The [`_narrowed_column`](@ref) function gives the type of
+each column.
+
+A blank line is not a row. A line that is not a JSON object is a damaged row. A
+damaged row is left out of the table, and the number of damaged rows is stored
+in the metadata of the table: read it with `metadata(table, "malformed_rows")`.
+"""
+function _json_lines_table(text::String)::DataFrame
+
+    keys_seen = String[];                   # the keys, in the order first seen
+    values = Dict{String,Vector{Any}}();    # the values of each key, one per row
+    rows = 0;
+    malformed_rows = 0;
+    for line ∈ eachsplit(text, '\n')
+
+        if (isempty(strip(line)) == true)
+            continue;
+        end
+
+        # a line that is not a JSON object cannot be put under the columns -
+        record = _json_object(line);
+        if (isnothing(record) == true)
+            malformed_rows += 1;
+            continue;
+        end
+        rows += 1;
+
+        for (key, value) ∈ record
+
+            # a new key is a new column, which is missing in every row so far -
+            if (haskey(values, key) == false)
+                push!(keys_seen, key);
+                values[key] = Vector{Any}(missing, rows - 1);
+            end
+
+            # GDELT writes null for a value that it does not have -
+            if (isnothing(value) == true)
+                push!(values[key], missing);
+            else
+                push!(values[key], value);
+            end
+        end
+
+        # a key that this line lacks is missing in this row -
+        for key ∈ keys_seen
+            if (length(values[key]) < rows)
+                push!(values[key], missing);
+            end
+        end
+    end
+
+    table = DataFrame();
+    for key ∈ keys_seen
+        table[!, key] = _narrowed_column(values[key]);
+    end
+    metadata!(table, "malformed_rows", malformed_rows; style = :note);
+
+    return table;
+end
+
+# === A JSON-LINES TABLE ABOVE HERE ========================================== #
 
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #

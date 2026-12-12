@@ -8,15 +8,18 @@ module GdeltSDK
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
     import CodecZlib: GzipDecompressor # unpack the gzip files of GDELT
     import ZipArchives: ZipReader, zip_names, zip_readentry # unpack the zip files of GDELT
+    import OrderedCollections: OrderedDict # keep the keys of a JSON-lines file in the order of the file
 
     # load my codes -
     include("Types.jl")          # the hosts, the client, the error, and the abstract hierarchy
     include("types/Query.jl")    # the models of the query APIs
     include("types/Files.jl")    # the models of the file feeds, and the columns of their files
+    include("types/Datasets.jl") # the models of the other datasets and of the lookup tables
     include("Utility.jl")        # unpacking a GDELT file, and turning its text into a table
     include("Factory.jl")        # the client constructor, and what every build(...) method shares
     include("factory/Query.jl")  # the build(...) and url(...) methods of the query APIs
     include("factory/Files.jl")  # the build(...) and url(...) methods of the file feeds
+    include("factory/Datasets.jl") # the build(...) and url(...) methods of the other datasets
     include("Handler.jl")        # the functions that process the responses
     include("Network.jl")        # the pacing, the HTTP call, and the api(...) and download(...) methods
 
@@ -52,10 +55,15 @@ module GdeltSDK
     export process_mentions_file_response_dataframe, process_gkg_file_response_dataframe
     export process_v1_events_file_response_dataframe, process_v1_gkg_file_response_dataframe
     export process_v1_gkg_counts_file_response_dataframe
+    export process_json_lines_file_response_dataframe, process_tabbed_file_response_dataframe
+    export process_visual_gkg_file_response_dataframe, process_lookup_response_dataframe
 
     # the columns of the GDELT files, which have no header row -
     export GDELT_EVENT_COLUMNS, GDELT_MENTION_COLUMNS, GDELT_GKG_COLUMNS
     export GDELT_V1_EVENT_COLUMNS, GDELT_V1_GKG_COLUMNS, GDELT_V1_GKG_COUNT_COLUMNS
+    export GDELT_FRONTPAGE_GRAPH_COLUMNS, GDELT_WEB_NGRAM_COLUMNS, GDELT_WEB_CHARGRAM_COLUMNS
+    export GDELT_TV_NGRAM_COLUMNS, GDELT_TV_NGRAM2_COLUMNS, GDELT_RADIO_NGRAM_COLUMNS
+    export GDELT_VISUAL_GKG_COLUMNS, GDELT_GCAM_COLUMNS
 
     # the endpoint models -
 
@@ -87,5 +95,49 @@ module GdeltSDK
     export MyGdeltV1EventsFileEndpointModel
     export MyGdeltV1GkgFileEndpointModel
     export MyGdeltV1GkgCountsFileEndpointModel
+
+    # the graphs that GDELT writes each minute -
+    export MyGdeltQuotationGraphFileEndpointModel
+    export MyGdeltEmbeddedMetadataGraphFileEndpointModel
+    export MyGdeltRelationshipGraphFileEndpointModel
+    export MyGdeltDifferenceGraphFileEndpointModel
+    export MyGdeltWebNGrams3FileEndpointModel
+    export MyGdeltArticleListFileEndpointModel
+
+    # the Global Frontpage Graph -
+    export MyGdeltFrontpageGraphLatestFilesEndpointModel
+    export MyGdeltFrontpageGraphFileEndpointModel
+
+    # the Global Geographic Graph and the Global Entity Graph -
+    export MyGdeltGeographicGraphFileListEndpointModel
+    export MyGdeltGeographicGraphFileEndpointModel
+    export MyGdeltEntityGraphFileListEndpointModel
+    export MyGdeltEntityGraphFileEndpointModel
+
+    # the Web NGrams -
+    export MyGdeltWebNGramsLatestFilesEndpointModel
+    export MyGdeltWebNGramsFileListEndpointModel
+    export MyGdeltWebNGramsFileEndpointModel
+    export MyGdeltWebCharGramsFileEndpointModel
+
+    # the ngrams of television and radio news -
+    export MyGdeltTelevisionNGramsFileListEndpointModel
+    export MyGdeltTelevisionNGramsFileEndpointModel
+    export MyGdeltTelevisionNGrams2FileListEndpointModel
+    export MyGdeltTelevisionNGrams2FileEndpointModel
+    export MyGdeltRadioNGramsFileListEndpointModel
+    export MyGdeltRadioNGramsFileEndpointModel
+
+    # the Visual Global Knowledge Graph -
+    export MyGdeltVisualGkgLatestFilesEndpointModel
+    export MyGdeltVisualGkgFileEndpointModel
+
+    # the lookup tables -
+    export MyGdeltThemesLookupEndpointModel
+    export MyGdeltCountriesLookupEndpointModel
+    export MyGdeltLanguagesLookupEndpointModel
+    export MyGdeltImageTagsLookupEndpointModel
+    export MyGdeltImageWebTagsLookupEndpointModel
+    export MyGdeltGcamCodebookLookupEndpointModel
 
 end # module GdeltSDK

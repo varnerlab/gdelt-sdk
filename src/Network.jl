@@ -255,7 +255,8 @@ fields `start` and `stop`.
 """
 function _is_windowed_list(model::Type)::Bool
 
-    return (model === MyGdeltMasterFileListEndpointModel);
+    return in(model, [MyGdeltMasterFileListEndpointModel, MyGdeltWebNGramsFileListEndpointModel,
+        MyGdeltEntityGraphFileListEndpointModel]);
 end
 
 """

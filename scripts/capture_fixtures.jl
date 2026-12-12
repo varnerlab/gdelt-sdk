@@ -31,7 +31,8 @@
 # byte for byte: each request asks for a small result. A GDELT file is too
 # large to save whole, so a fixture of a file holds the first 5 rows of the
 # file, packed the way GDELT packs the file, and a fixture of a long file list
-# holds the first 10 and the last 10 lines of the list. Two rows of the fixture
+# holds the first 10 and the last 10 lines of the list. A fixture of a lookup
+# table holds the first 5 rows of the table. Two rows of the fixture
 # v2_gkg.zip are damaged on purpose; see the `damaged_rows` function.
 # =============================================================================
 import CodecZlib
@@ -52,6 +53,7 @@ const USER_AGENT = "GdeltSDK.jl fixture capture";
 const FIXTURE_ROWS = 5;    # the rows kept of a GDELT file
 const FIXTURE_LINES = 10;  # the lines kept at each end of a long file list
 const RANGE_BYTES = 4096;  # the bytes requested at each end of a long file list
+const START_BYTES = 2097152; # the bytes requested from the start of a gzipped file or of a lookup table
 
 # the addresses of the query APIs -
 const DOC = API_HOST * "/api/v2/doc/doc";
@@ -132,6 +134,12 @@ const CAPTURES = [
 # an hour older than the newest batch of that moment.
 const BATCH = DATA_HOST * "/gdeltv2/20261212141500";
 
+# The folder of the datasets that are not part of GDELT 2.0, and the stamp of
+# the files that GDELT writes each minute. GDELT keeps those files, so the stamp
+# can stay as it is.
+const V3 = DATA_HOST * "/gdeltv3";
+const MINUTE = "20261212120100";
+
 # The fixtures of the files: the name of the fixture, the address to request,
 # and the part of the response that the fixture keeps:
 #   :whole     the response as GDELT sent it
@@ -139,6 +147,9 @@ const BATCH = DATA_HOST * "/gdeltv2/20261212141500";
 #   :zip_rows  the first FIXTURE_ROWS rows of the one file in a zip, in a new zip
 #   :zip_rows_damaged  the same, followed by the two rows of `damaged_rows`
 #   :zip_header_rows   the header row and the first FIXTURE_ROWS rows of the one file in a zip
+#   :gz_rows      the first FIXTURE_ROWS rows of a gzipped file, gzipped again
+#   :rows         the first FIXTURE_ROWS rows of a text file
+#   :header_rows  the header row and the first FIXTURE_ROWS rows of a text file
 const FILE_CAPTURES = [
 
     # GDELT 2.0: the file lists, and the three files of one batch -
@@ -159,6 +170,55 @@ const FILE_CAPTURES = [
     (name = "v1_events_1979.zip", url = DATA_HOST * "/events/1979.zip", kind = :zip_rows),
     (name = "v1_gkg.zip", url = DATA_HOST * "/gkg/20261211.gkg.csv.zip", kind = :zip_header_rows),
     (name = "v1_gkgcounts.zip", url = DATA_HOST * "/gkg/20261211.gkgcounts.csv.zip", kind = :zip_header_rows),
+
+    # the graphs that GDELT writes each minute. On 2026-12-12 these files
+    # answered for the stamp 20261212120100, and not for 20261212120000 -
+    (name = "gqg.json.gz", url = V3 * "/gqg/" * MINUTE * ".gqg.json.gz", kind = :gz_rows),
+    (name = "gemg.json.gz", url = V3 * "/gemg/" * MINUTE * ".gemg.json.gz", kind = :gz_rows),
+    (name = "grg.json.gz", url = V3 * "/grg/" * MINUTE * ".grg.vcn.json.gz", kind = :gz_rows),
+    (name = "gdg.json.gz", url = V3 * "/gdg/" * MINUTE * ".gdg.v3.json.gz", kind = :gz_rows),
+    (name = "web_ngrams3.json.gz", url = V3 * "/webngrams/" * MINUTE * ".webngrams.json.gz", kind = :gz_rows),
+    (name = "gal.json.gz", url = V3 * "/gal/" * MINUTE * ".gal.json.gz", kind = :gz_rows),
+
+    # the Global Frontpage Graph. On 2026-12-12 its newest files held no rows,
+    # so the fixture is a file of 2025 -
+    (name = "gfg_lastupdate.txt", url = V3 * "/gfg/alpha/lastupdate.txt", kind = :whole),
+    (name = "gfg.txt.gz", url = V3 * "/gfg/alpha/20250601120000.LINKS.TXT.gz", kind = :gz_rows),
+
+    # the Global Geographic Graph, and the Global Entity Graph. On 2026-12-12
+    # the Entity Graph had a file for each minute until 2026-06-18, and four
+    # files after that day, each with one row -
+    (name = "ggg_masterfilelist.txt", url = V3 * "/ggg/MASTERFILELIST.TXT", kind = :ends),
+    (name = "ggg.json.gz", url = V3 * "/ggg/20261201.ggg.v1.english.json.gz", kind = :gz_rows),
+    (name = "geg_masterfilelist.txt", url = V3 * "/geg_gcnlapi/MASTERFILELIST.TXT", kind = :ends),
+    (name = "geg.json.gz", url = V3 * "/geg_gcnlapi/20260618222300.geg-gcnlapi.json.gz", kind = :gz_rows),
+
+    # the Web NGrams of one 15-minute batch -
+    (name = "web_ngrams_lastupdate.txt", url = V3 * "/web/ngrams/LASTUPDATE.TXT", kind = :whole),
+    (name = "web_ngrams_masterfilelist.txt", url = V3 * "/web/ngrams/MASTERFILELIST.TXT", kind = :ends),
+    (name = "web_ngrams_1gram.txt.gz", url = V3 * "/web/ngrams/20261212144500.1gram.txt.gz", kind = :gz_rows),
+    (name = "web_chargrams.txt.gz", url = V3 * "/web/ngrams/20261212144500.chargram.txt.gz", kind = :gz_rows),
+
+    # the ngrams of television and radio news. The files of CNN end on
+    # 2024-10-10, and a file of the two per-show datasets is named for its show -
+    (name = "tv_ngrams_filelist.txt", url = V3 * "/iatv/ngrams/FILELIST-CNN.TXT", kind = :ends),
+    (name = "tv_ngrams_1gram.txt.gz", url = V3 * "/iatv/ngrams/20241010.CNN.1gram.txt.gz", kind = :gz_rows),
+    (name = "tv_ngrams2_inventory.txt", url = V3 * "/iatv/ngramsv2/20200601.txt", kind = :ends),
+    (name = "tv_ngrams2_1gram.txt.gz", url = V3 * "/iatv/ngramsv2/ALJAZ_20200601_000000_NEWS_LIVE_-_30.1gram.v2.txt.gz", kind = :gz_rows),
+    (name = "radio_ngrams_inventory.txt", url = V3 * "/iaradio/ngrams/20200601.txt", kind = :ends),
+    (name = "radio_ngrams_1gram.txt.gz", url = V3 * "/iaradio/ngrams/BBC_World_Service_20200601_000000.1gram.txt.gz", kind = :gz_rows),
+
+    # the Visual Global Knowledge Graph, whose newest file is of 2022-02-22 -
+    (name = "vgkg_lastupdate.txt", url = DATA_HOST * "/gdeltv2_cloudvision/lastupdate.txt", kind = :whole),
+    (name = "vgkg.csv.gz", url = DATA_HOST * "/gdeltv2_cloudvision/20220222160000.imagetags.csv.gz", kind = :gz_rows),
+
+    # the lookup tables. The GCAM codebook starts with a header row -
+    (name = "lookup_gkgthemes.txt", url = DATA_HOST * "/api/v2/guides/LOOKUP-GKGTHEMES.TXT", kind = :rows),
+    (name = "lookup_countries.txt", url = DATA_HOST * "/api/v2/guides/LOOKUP-COUNTRIES.TXT", kind = :rows),
+    (name = "lookup_languages.txt", url = DATA_HOST * "/api/v2/guides/LOOKUP-LANGUAGES.TXT", kind = :rows),
+    (name = "lookup_imagetags.txt", url = DATA_HOST * "/api/v2/guides/LOOKUP-IMAGETAGS.TXT", kind = :rows),
+    (name = "lookup_imagewebtags.txt", url = DATA_HOST * "/api/v2/guides/LOOKUP-IMAGEWEBTAGS.TXT", kind = :rows),
+    (name = "lookup_gcam.txt", url = DATA_HOST * "/documentation/GCAM-MASTER-CODEBOOK.TXT", kind = :header_rows),
 ];
 
 """
@@ -272,6 +332,45 @@ function fetch_ends(name::String, address::String)::Vector{UInt8}
 end
 
 """
+    fetch_start(name::String, address::String) -> Vector{UInt8}
+
+The first `START_BYTES` bytes of the file at `address`, read with one HTTP
+`Range` request, so that a file of 30 MB is not downloaded for its first rows.
+GDELT answers with the whole file when the file is smaller.
+"""
+function fetch_start(name::String, address::String)::Vector{UInt8}
+
+    status, body = request(address, "bytes=0-$(START_BYTES - 1)");
+    if (status != 206 && status != 200)
+        error("GDELT answered HTTP $(status) for the start of $(name)");
+    end
+
+    return body;
+end
+
+"""
+    gz_rows(part::Vector{UInt8}, count::Int) -> Vector{UInt8}
+
+The first `count` lines of a gzipped file, gzipped again. The `part` is the
+start of the gzipped file: the lines are unpacked one at a time, so the rest of
+the file is not needed.
+"""
+function gz_rows(part::Vector{UInt8}, count::Int)::Vector{UInt8}
+
+    stream = CodecZlib.GzipDecompressorStream(IOBuffer(part));
+    rows = IOBuffer();
+    for _ ∈ 1:count
+        if (eof(stream) == true)
+            break;
+        end
+        write(rows, readline(stream; keep = true));
+    end
+    close(stream);
+
+    return transcode(CodecZlib.GzipCompressor, take!(rows));
+end
+
+"""
     damaged_rows(row::Vector{UInt8}) -> Vector{UInt8}
 
 Two damaged copies of `row`, a tab-delimited row of a GKG file that ends with a
@@ -349,6 +448,12 @@ function capture(name::String, address::String, kind::Symbol)::String
         content = zip_rows(fetch_whole(name, address), FIXTURE_ROWS, true);
     elseif (kind == :zip_header_rows)
         content = zip_rows(fetch_whole(name, address), FIXTURE_ROWS + 1, false);
+    elseif (kind == :gz_rows)
+        content = gz_rows(fetch_start(name, address), FIXTURE_ROWS);
+    elseif (kind == :rows)
+        content = first_lines(fetch_start(name, address), FIXTURE_ROWS);
+    elseif (kind == :header_rows)
+        content = first_lines(fetch_start(name, address), FIXTURE_ROWS + 1);
     else
         error("$(kind) is not a kind of fixture");
     end

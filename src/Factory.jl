@@ -357,6 +357,85 @@ function _assert_day(value::Union{Nothing,String}, field::String, name::String)
 end
 
 """
+    _assert_day_or_month(value::Union{Nothing,String}, field::String, name::String)
+
+Return `value` when it is a day, 8 digits `yyyymmdd` that name a real day, or a
+month, 6 digits `yyyymm` that name a real month.
+
+### Throws
+- `ArgumentError`: when `value` is neither a day nor a month.
+"""
+function _assert_day_or_month(value::Union{Nothing,String}, field::String, name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    # 8 digits of a real day, or 6 digits of a real month -
+    is_day = (isnothing(match(r"^[0-9]{8}$", value)) == false &&
+        isnothing(tryparse(Date, value, dateformat"yyyymmdd")) == false);
+    is_month = (isnothing(match(r"^[0-9]{6}$", value)) == false &&
+        isnothing(tryparse(Date, value, dateformat"yyyymm")) == false);
+    if (is_day == false && is_month == false)
+        throw(ArgumentError("$(name) got $(field) = $(repr(value)). A $(field) is a day as 8 digits " *
+            "yyyymmdd, e.g. \"20261201\", or a month as 6 digits yyyymm, e.g. \"201704\"."));
+    end
+
+    return value;
+end
+
+"""
+    _assert_station(value::Union{Nothing,String}, field::String, name::String)
+
+Return `value` when it is the identifier of a television station: letters and
+digits, e.g. `"CNN"`. The identifier becomes part of the name of a file, so no
+other character is let through.
+
+### Throws
+- `ArgumentError`: when `value` is empty, or holds a character that is not a letter or a digit.
+"""
+function _assert_station(value::Union{Nothing,String}, field::String, name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    if (isnothing(match(r"^[A-Za-z0-9]+$", value)) == true)
+        throw(ArgumentError("$(name) got $(field) = $(repr(value)). A $(field) is the identifier of " *
+            "a station: letters and digits, e.g. \"CNN\"."));
+    end
+
+    return value;
+end
+
+"""
+    _assert_show(value::Union{Nothing,String}, field::String, name::String)
+
+Return `value` when it is the identifier of a show in the Internet Archive,
+e.g. `"BBC_World_Service_20200601_000000"`. An identifier of the Internet
+Archive is made of letters, digits, and the characters `_`, `-`, and `.`. The
+identifier becomes part of the name of a file, so no other character is let
+through.
+
+### Throws
+- `ArgumentError`: when `value` is empty, or holds another character.
+"""
+function _assert_show(value::Union{Nothing,String}, field::String, name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    if (isnothing(match(r"^[A-Za-z0-9_.-]+$", value)) == true)
+        throw(ArgumentError("$(name) got $(field) = $(repr(value)). A $(field) is the identifier of " *
+            "a show in the Internet Archive: letters, digits, and the characters _ - and ., " *
+            "e.g. \"BBC_World_Service_20200601_000000\"."));
+    end
+
+    return value;
+end
+
+"""
     _assert_window(timespan::Union{Nothing,String}, startdatetime::Union{Nothing,String},
         enddatetime::Union{Nothing,String}, name::String)
 
