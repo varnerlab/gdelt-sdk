@@ -31,9 +31,6 @@ const _GDELT_ARTICLE_COLUMNS = ["url" => String, "url_mobile" => String, "title"
     "seendate" => DateTime, "socialimage" => String, "domain" => String, "language" => String,
     "sourcecountry" => String];
 
-# an image that an article names for social media -
-const _GDELT_SHARED_IMAGE_COLUMNS = ["imageurl" => String, "sourcearticleurl" => String];
-
 # a time step of a timeline, and the two timelines whose time steps hold more -
 const _GDELT_TIMELINE_COLUMNS = ["series" => String, "date" => DateTime, "value" => Float64];
 const _GDELT_TIMELINE_RAW_COLUMNS = vcat(_GDELT_TIMELINE_COLUMNS, ["norm" => Float64]);
@@ -200,6 +197,51 @@ function _json_body(model::Type, body::String)::Dict{String,Any}
     end
 
     return parsed;
+end
+
+"""
+    _ordered_json_body(body::String) -> OrderedDict{String,Any}
+
+Parse the JSON object that a query API returned, with the keys of each object
+in the order in which GDELT wrote them. The handlers that make one column per
+key of GDELT's answer use this function, so that the columns are in the order
+of the answer. A blank body gives an empty dictionary.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object. The error holds the text of `body`, which is how GDELT reports some errors.
+"""
+function _ordered_json_body(body::String)::OrderedDict{String,Any}
+
+    if (isempty(strip(body)) == true)
+        return OrderedDict{String,Any}();
+    end
+
+    payload = _json_object(body);
+    if (isnothing(payload) == true)
+        throw(GdeltError(200, "", first(strip(body), _MESSAGE_LENGTH)));
+    end
+
+    return payload;
+end
+
+"""
+    _text_column(values::Vector{Any}) -> Vector{String}
+
+The values of one column as text: `""` for a value that is `missing`, and the
+text of every other value.
+"""
+function _text_column(values::Vector{Any})::Vector{String}
+
+    column = String[];
+    for value ∈ values
+        if (ismissing(value) == true)
+            push!(column, "");
+        else
+            push!(column, string(value));
+        end
+    end
+
+    return column;
 end
 
 """
@@ -561,10 +603,10 @@ function process_articles_response_dataframe(model::Type, body::String)::DataFra
 end
 
 """
-    process_shared_images_response_dataframe(model::Type, body::String) -> DataFrame
+    process_images_response_dataframe(model::Type, body::String) -> DataFrame
 
-Turn the answer of the `ImageCollageShare` mode of the DOC 2.0 API into a table
-with one row per image.
+Turn the answer of an image mode of the DOC 2.0 API, `ImageCollage`,
+`ImageCollageInfo`, or `ImageCollageShare`, into a table with one row per image.
 
 ### Arguments
 - `model::Type`: the type of the endpoint model that made the request.
@@ -572,19 +614,47 @@ with one row per image.
 
 ### Returns
 - `DataFrame`: one row per image, with the columns:
-    - `imageurl::String`: the address of the image that an article names for social media.
-    - `sourcearticleurl::String`: the address of that article.
+    - `imageurl::String`: the address of the image, or `""`.
+    - `sourcearticleurl::String`: the address of the article that holds the image, or `""`.
+    - one column for each other key that GDELT gives an image, under the name of the key, in the order of GDELT's answer. A column of text is a `String` column, a column of numbers is an `Int64` or a `Float64` column, and a column of lists keeps each list as the JSON parser read it. An image that lacks a key has `missing` in the column of the key.
 
-  The table has no rows when no article matches the query.
+  An image of the `ImageCollageShare` mode has the two keys `imageurl` and
+  `sourcearticleurl`. The table has no rows, and those two columns, when the
+  answer holds no image.
 
 ### Throws
 - `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
 """
-function process_shared_images_response_dataframe(model::Type, body::String)::DataFrame
+function process_images_response_dataframe(model::Type, body::String)::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
 
-    return _entries_table(_json_list(payload, "imagecollage"), _GDELT_SHARED_IMAGE_COLUMNS);
+    # one row per image. The two keys of every table come first -
+    keys_seen = ["imageurl", "sourcearticleurl"];    # the columns, in the order first seen
+    values = Dict{String,Vector{Any}}(               # the values of each column, one per row
+        "imageurl" => Any[], "sourcearticleurl" => Any[]);
+    rows = 0;
+    for image ∈ _json_list(payload, "imagecollage")
+
+        if (isa(image, AbstractDict) == false)
+            throw(GdeltError(200, "", "GDELT's answer holds the entry $(repr(image)), which is " *
+                "not a JSON object. GDELT may have changed the form of this answer."));
+        end
+
+        rows += 1;
+        _add_record!(keys_seen, values, image, rows);
+    end
+
+    table = DataFrame();
+    for key ∈ keys_seen
+        if (key == "imageurl" || key == "sourcearticleurl")
+            table[!, key] = _text_column(values[key]);
+        else
+            table[!, key] = _narrowed_column(values[key]);
+        end
+    end
+
+    return table;
 end
 
 """
@@ -976,17 +1046,8 @@ coordinates and its properties.
 """
 function process_geojson_response_dataframe(model::Type, body::String)::DataFrame
 
-    # the table of an answer with no records -
-    table = DataFrame("longitude" => Float64[], "latitude" => Float64[]);
-    if (isempty(strip(body)) == true)
-        return table;
-    end
-
     # the answer, with the properties of each record in the order GDELT wrote them -
-    payload = _json_object(body);
-    if (isnothing(payload) == true)
-        throw(GdeltError(200, "", first(strip(body), _MESSAGE_LENGTH)));
-    end
+    payload = _ordered_json_body(body);
 
     # one row per record: the coordinates, then the properties -
     keys_seen = String[];                   # the columns, in the order first seen
@@ -1008,8 +1069,9 @@ function process_geojson_response_dataframe(model::Type, body::String)::DataFram
         _add_record!(keys_seen, values, record, rows);
     end
 
+    # an answer with no records: the two columns of the coordinates, and no rows -
     if (rows == 0)
-        return table;
+        return DataFrame("longitude" => Float64[], "latitude" => Float64[]);
     end
 
     table = DataFrame();
@@ -1324,8 +1386,12 @@ end
 # DOC 2.0 -
 _default_handler(m::Type{MyGdeltDocArticleListEndpointModel}, r::String) =
     process_articles_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocImageCollageEndpointModel}, r::String) =
+    process_images_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocImageCollageInfoEndpointModel}, r::String) =
+    process_images_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltDocImageCollageShareEndpointModel}, r::String) =
-    process_shared_images_response_dataframe(m, r);
+    process_images_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltDocTimelineVolumeEndpointModel}, r::String) =
     process_timeline_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltDocTimelineVolumeRawEndpointModel}, r::String) =

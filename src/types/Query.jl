@@ -359,6 +359,10 @@ end
 Endpoint model for the `WordCloudImageTags` mode of the GDELT DOC 2.0 API, `GET /api/v2/doc/doc`.
 This endpoint returns the tags that the GDELT Visual Global Knowledge Graph (VGKG) gave most often to the images of the articles that match a query.
 
+On 2026-12-12 GDELT answered this mode with no tags. The mode reads the images
+that the VGKG processed, the newest file of the VGKG is of 2022-02-22, and the
+DOC 2.0 API searches the last 3 months.
+
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
@@ -386,6 +390,10 @@ end
 
 Endpoint model for the `WordCloudImageWebTags` mode of the GDELT DOC 2.0 API, `GET /api/v2/doc/doc`.
 This endpoint returns the tags that web pages gave most often to the images of the articles that match a query.
+
+On 2026-12-12 GDELT answered this mode with no tags. The mode reads the images
+that the GDELT Visual Global Knowledge Graph (VGKG) processed, the newest file of the VGKG is of 2022-02-22, and the
+DOC 2.0 API searches the last 3 months.
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.

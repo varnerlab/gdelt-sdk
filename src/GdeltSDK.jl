@@ -1,3 +1,27 @@
+"""
+    GdeltSDK
+
+A Julia package for the data of the GDELT Project, https://www.gdeltproject.org:
+the query APIs (DOC 2.0, Context 2.0, TV 2.0, TV AI, and GKG GeoJSON 1.0), the
+file feeds of GDELT 2.0 and GDELT 1.0, the other datasets that GDELT publishes
+as files, and the lookup tables.
+
+Each GDELT endpoint has one model, a type whose name starts with `MyGdelt` and
+ends with `EndpointModel`. The [`build`](@ref) method makes a model from a
+`NamedTuple` and checks every value. The [`api`](@ref) method sends the
+request of a model to GDELT and returns the response as a `DataFrame`. The
+[`url`](@ref) method returns the address that the `api` method requests, and
+the [`download`](@ref) method saves a GDELT file to disk.
+
+### Example
+```julia
+using GdeltSDK
+
+client = GdeltClient();
+model = build(MyGdeltDocArticleListEndpointModel, (query = "inflation", timespan = "1d"));
+articles = api(client, model);
+```
+"""
 module GdeltSDK
 
     # load external packages -
@@ -47,7 +71,7 @@ module GdeltSDK
     export AbstractGdeltLookupEndpointModel
 
     # the response handlers -
-    export process_articles_response_dataframe, process_shared_images_response_dataframe
+    export process_articles_response_dataframe, process_images_response_dataframe
     export process_timeline_response_dataframe, process_timeline_raw_response_dataframe
     export process_timeline_info_response_dataframe, process_tonechart_response_dataframe
     export process_wordcloud_response_dataframe

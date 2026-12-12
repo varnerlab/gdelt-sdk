@@ -241,8 +241,18 @@ end
 const DOC_TABLES = [
     (model = MyGdeltDocImageCollageShareEndpointModel, mode = "imagecollageshare", fixture = "doc_imagecollageshare.json",
         columns = ["imageurl", "sourcearticleurl"]),
+    (model = MyGdeltDocTimelineVolumeRawEndpointModel, mode = "timelinevolraw", fixture = "doc_timelinevolraw.json",
+        columns = ["series", "date", "value", "norm"]),
+    (model = MyGdeltDocTimelineVolumeInfoEndpointModel, mode = "timelinevolinfo", fixture = "doc_timelinevolinfo.json",
+        columns = ["series", "date", "value", "toparts"]),
+    (model = MyGdeltDocTimelineLanguageEndpointModel, mode = "timelinelang", fixture = "doc_timelinelang.json",
+        columns = ["series", "date", "value"]),
     (model = MyGdeltDocToneChartEndpointModel, mode = "tonechart", fixture = "doc_tonechart.json",
         columns = ["bin", "count", "toparts"]),
+    (model = MyGdeltDocWordCloudImageTagsEndpointModel, mode = "wordcloudimagetags", fixture = "doc_wordcloudimagetags.json",
+        columns = ["label", "count"]),
+    (model = MyGdeltDocWordCloudImageWebTagsEndpointModel, mode = "wordcloudimagewebtags", fixture = "doc_wordcloudimagewebtags.json",
+        columns = ["label", "count"]),
 ];
 
 @testset "DOC 2.0: api returns the table of every other mode" begin
@@ -302,6 +312,40 @@ end
     finally
         close(server);
     end
+end
+
+@testset "DOC 2.0: a list of images keeps every key of an image" begin
+
+    model = MyGdeltDocImageCollageInfoEndpointModel;
+
+    # the three image modes have the same default handler -
+    for name ∈ [MyGdeltDocImageCollageEndpointModel, MyGdeltDocImageCollageInfoEndpointModel,
+        MyGdeltDocImageCollageShareEndpointModel]
+        @test names(GdeltSDK._default_handler(name, "{}")) == ["imageurl", "sourcearticleurl"]
+    end
+
+    # no images: no rows, and the two columns of text -
+    nothing_found = process_images_response_dataframe(model, "{}");
+    @test nrow(nothing_found) == 0
+    @test names(nothing_found) == ["imageurl", "sourcearticleurl"]
+    @test eltype(nothing_found.imageurl) == String && eltype(nothing_found.sourcearticleurl) == String
+
+    # a key beyond the two becomes a further column, in the order of the answer -
+    body = """{"imagecollage": [
+        {"imageurl": "https://a.example/1.jpg", "sourcearticleurl": "https://a.example/1", "seen": 3, "pages": ["https://b.example/1"]},
+        {"imageurl": "https://a.example/2.jpg", "seen": 7}]}""";
+    table = process_images_response_dataframe(model, body);
+    @test names(table) == ["imageurl", "sourcearticleurl", "seen", "pages"]
+    @test table.imageurl == ["https://a.example/1.jpg", "https://a.example/2.jpg"]
+    @test table.sourcearticleurl == ["https://a.example/1", ""]
+    @test table.seen == [3, 7]
+    @test table.pages[1] == ["https://b.example/1"]
+    @test ismissing(table.pages[2])
+
+    # an answer whose form GDELT changed, and a plain-text error -
+    @test_throws GdeltError process_images_response_dataframe(model, "{\"imagecollage\": [5]}")
+    @test_throws GdeltError process_images_response_dataframe(model, "{\"imagecollage\": 5}")
+    @test_throws GdeltError process_images_response_dataframe(model, "Please limit requests to one every 5 seconds.")
 end
 
 @testset "a timeline and a word cloud, from the answers of the TV 2.0 API" begin
