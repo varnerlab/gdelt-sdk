@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gdelt": {
+      "command": "julia",
+      "args": ["--startup-file=no", "--project=.", "gdelt-mcp/server.jl"],
+      "env": {
+        "GDELT_MCP_DOWNLOADS": "${GDELT_MCP_DOWNLOADS:-}"
+      }
+    }
+  }
+}

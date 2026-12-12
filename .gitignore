@@ -6,3 +6,4 @@ data/
 *.jl.cov
 *.jl.*.cov
 *.jl.mem
+gdelt-mcp/downloads/
