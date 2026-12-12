@@ -54,7 +54,7 @@ module GdeltSDK
     include("Network.jl")        # the pacing, the HTTP call, and the api(...) and download(...) methods
     include("Filter.jl")         # the filters of the recorder: which rows of a GKG file to keep
     include("Storage.jl")        # the files of the recorder's data folder, and its lock
-    include("Watchdog.jl")       # the heartbeat of the recorder
+    include("Watchdog.jl")       # the heartbeat of the recorder, and the health check
     include("Recorder.jl")       # the recorder: the record loop, and its public methods
 
     # ---------------------------------------------------------------------
@@ -74,7 +74,7 @@ module GdeltSDK
 
     # the recorder -
     export GdeltRecorder, GdeltRecorderSettings, GdeltFilters, GdeltRecorderHalt
-    export connect_recorder, record!, record_once!, stop!
+    export connect_recorder, record!, record_once!, stop!, check_recorder
 
     # the abstract types -
     export AbstractGdeltEndpointModel, AbstractGdeltQueryEndpointModel

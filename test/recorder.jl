@@ -1319,5 +1319,186 @@ end
     end
 end
 
+"""
+    check_heartbeat(dir::String, now_unix::Float64, fields::Dict{String,Any}; kwargs...) -> Tuple{Bool,Vector{String}}
+
+Write `fields`, and nothing else, as the heartbeat of the data folder `dir`,
+and return what `check_recorder` says about the data folder at the time `now_unix`.
+"""
+function check_heartbeat(dir::String, now_unix::Float64, fields::Dict{String,Any}; kwargs...)::Tuple{Bool,Vector{String}}
+
+    GdeltSDK._write_atomic(GdeltSDK._heartbeat_path(dir), GdeltSDK._toml_text(fields));
+
+    return check_recorder(dir; now_unix = now_unix, kwargs...);
+end
+
+"""
+    has_line(lines::Vector{String}, text::String) -> Bool
+
+Whether one of `lines` contains `text`.
+"""
+function has_line(lines::Vector{String}, text::String)::Bool
+
+    for line ∈ lines
+        if (occursin(text, line) == true)
+            return true;
+        end
+    end
+
+    return false;
+end
+
+@testset "recorder: the health check" begin
+
+    dir = mktempdir();
+    now_unix = 1_000_000.0;
+
+    # no heartbeat -
+    healthy, lines = check_recorder(dir; now_unix = now_unix);
+    @test healthy == false
+    @test has_line(lines, joinpath(dir, "state", "heartbeat.toml")) == true
+
+    # a recorder that runs, with a fresh heartbeat and a batch saved 10 minutes ago -
+    for state ∈ ["starting", "working", "waiting", "retrying"]
+        healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => state,
+            "unix" => now_unix - 5, "last_saved_unix" => now_unix - 600));
+        @test healthy == true
+        @test has_line(lines, "state            $(state)") == true
+        @test has_line(lines, "last batch saved 10.0 minutes ago") == true
+    end
+
+    # a heartbeat that is too old: the recorder is dead or stuck -
+    old_beat = Dict{String,Any}("state" => "waiting", "unix" => now_unix - 500, "last_saved_unix" => now_unix - 600);
+    healthy, lines = check_heartbeat(dir, now_unix, old_beat);
+    @test healthy == false
+    @test has_line(lines, "dead or stuck") == true
+    @test check_heartbeat(dir, now_unix, old_beat; stale_seconds = 600.0)[1] == true
+
+    # no batch saved for over 45 minutes -
+    slow_beat = Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5, "last_saved_unix" => now_unix - 3000);
+    healthy, lines = check_heartbeat(dir, now_unix, slow_beat);
+    @test healthy == false
+    @test has_line(lines, "No batch was saved for 50.0 minutes") == true
+    @test check_heartbeat(dir, now_unix, slow_beat; no_batch_seconds = 3600.0)[1] == true
+
+    # a checkpoint that moved a minute ago is not a saved batch: the recorder
+    # may have given up on every batch of the last 50 minutes -
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5,
+        "last_batch_unix" => now_unix - 60, "last_saved_unix" => now_unix - 3000))[1] == false
+
+    # a heartbeat with no last_saved_unix, as the recorder wrote it before this
+    # package held the recorder, is judged by last_batch_unix -
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5,
+        "last_batch_unix" => now_unix - 600))[1] == true
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5,
+        "last_batch_unix" => now_unix - 3000))[1] == false
+
+    # a recorder that runs and says nothing about its last batch -
+    healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5));
+    @test healthy == false
+    @test has_line(lines, "last_saved_unix") == true
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5,
+        "last_saved_unix" => "soon"))[1] == false
+
+    # a run that ended on purpose is healthy at any age -
+    for state ∈ ["stopped", "finished"]
+        healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => state, "unix" => now_unix - 99999));
+        @test healthy == true
+        @test has_line(lines, "ended its run on purpose") == true
+    end
+
+    # a halt and a crash, with the reason -
+    healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "halted", "unix" => now_unix - 5,
+        "reason" => "Halted: Disk is full."));
+    @test healthy == false
+    @test has_line(lines, "Halted: Disk is full.") == true
+    healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "crashed", "unix" => now_unix - 5,
+        "reason" => "Crashed: MethodError"));
+    @test healthy == false
+    @test has_line(lines, "Crashed: MethodError") == true
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "halted", "unix" => now_unix - 5))[1] == false
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "crashed", "unix" => now_unix - 5))[1] == false
+
+    # a heartbeat whose time is not a number, or is missing -
+    healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => "bad",
+        "last_saved_unix" => now_unix - 60));
+    @test healthy == false
+    @test has_line(lines, "`unix`") == true
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting",
+        "last_saved_unix" => now_unix - 60))[1] == false
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "waiting", "unix" => true,
+        "last_saved_unix" => now_unix - 60))[1] == false
+
+    # a state that is not a state of the recorder, and no state -
+    healthy, lines = check_heartbeat(dir, now_unix, Dict{String,Any}("state" => "resting", "unix" => now_unix - 5,
+        "last_saved_unix" => now_unix - 60));
+    @test healthy == false
+    @test has_line(lines, "resting") == true
+    @test check_heartbeat(dir, now_unix, Dict{String,Any}("unix" => now_unix - 5,
+        "last_saved_unix" => now_unix - 60))[1] == false
+
+    # a heartbeat file that is not TOML -
+    write(joinpath(dir, "state", "heartbeat.toml"), "state = [\n");
+    healthy, lines = check_recorder(dir; now_unix = now_unix);
+    @test healthy == false
+    @test has_line(lines, "could not be read") == true
+
+    # the batches that the recorder gave up on are mentioned -
+    good_beat = Dict{String,Any}("state" => "waiting", "unix" => now_unix - 5, "last_saved_unix" => now_unix - 60);
+    healthy, lines = check_heartbeat(dir, now_unix, merge(good_beat,
+        Dict{String,Any}("counters" => Dict{String,Any}("batches_given_up" => 2, "batches_saved" => 7))));
+    @test healthy == true
+    @test has_line(lines, "2 batch(es) are missing") == true
+    @test has_line(lines, "batches_saved    7") == true
+    @test has_line(check_heartbeat(dir, now_unix, good_beat)[2], "are missing") == false
+
+    # counters that are not a table do not break the check -
+    @test check_heartbeat(dir, now_unix, merge(good_beat, Dict{String,Any}("counters" => 5)))[1] == true
+
+    # the last five warnings and errors of the log are shown, oldest first, and no other line -
+    log_path = joinpath(dir, "logs", "recorder.log");
+    @test GdeltSDK._recent_problems(dir) == String[]
+    GdeltSDK._append_line(log_path, "2026-12-07T10:00:00Z INFO Recorder started.");
+    for number ∈ 1:6
+        GdeltSDK._append_line(log_path, "2026-12-07T10:0$(number):00Z WARN Warning $(number)");
+    end
+    GdeltSDK._append_line(log_path, "2026-12-07T10:07:00Z ERROR Halted: " * repeat("x", 400));
+    recent = GdeltSDK._recent_problems(dir);
+    @test length(recent) == 5
+    @test recent[1] == "  2026-12-07T10:03:00Z WARN Warning 3"
+    @test startswith(recent[5], "  2026-12-07T10:07:00Z ERROR Halted: xxx") == true
+    @test length(recent[5]) == 302
+    healthy, lines = check_heartbeat(dir, now_unix, good_beat);
+    @test healthy == true
+    @test has_line(lines, "Warning 6") == true
+    @test has_line(lines, "Warning 2") == false
+    @test has_line(lines, "Recorder started.") == false
+
+    # a log of 1 MB: the check reads the last 64 KB, so a warning of the first line is not shown -
+    dir = mktempdir();
+    log_path = joinpath(dir, "logs", "recorder.log");
+    filler = "2026-12-07T10:00:00Z INFO " * repeat("a", 73);
+    GdeltSDK._append_line(log_path, "2026-12-07T09:00:00Z WARN An old warning\n" * repeat(filler * "\n", 10_000) *
+        "2026-12-07T11:00:00Z WARN A new warning");
+    @test filesize(log_path) > 1_000_000
+    @test GdeltSDK._recent_problems(dir) == ["  2026-12-07T11:00:00Z WARN A new warning"]
+    @test (@allocated GdeltSDK._recent_problems(dir)) < 1_000_000
+
+    # a line that the 64 KB begin in the middle of is not shown -
+    dir = mktempdir();
+    log_path = joinpath(dir, "logs", "recorder.log");
+    GdeltSDK._append_line(log_path, repeat("x", 50_000) * " WARN the end of a long line " * repeat("y", 40_000) *
+        "\n2026-12-07T11:00:00Z WARN A whole line");
+    @test GdeltSDK._recent_problems(dir) == ["  2026-12-07T11:00:00Z WARN A whole line"]
+
+    # the heartbeat of a real run -
+    dir = mktempdir();
+    run_fake(dir, FakeGdelt(S[5:5], S[5]));
+    healthy, lines = check_recorder(dir);
+    @test healthy == true
+    @test has_line(lines, "state            stopped") == true
+    @test has_line(lines, "newest finished  $(batch_file(S[5]))") == true
+end
+
 # the tests of the parts of the recorder that are not in the package yet -
 include("recorder_old.jl");
