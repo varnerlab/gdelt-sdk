@@ -17,9 +17,6 @@ using CodecZlib
 using MD5
 using ZipArchives
 
-# the tests of the parts of the recorder that are not in the package yet -
-include("recorder_old.jl");
-
 """
     gkg_row(; url = "", themes = "", persons = "", names = "", extras = "") -> String
 
@@ -506,3 +503,821 @@ end
     @test startswith(read(path, String), string(getpid())) == true
     GdeltSDK._release_lock!(lock);
 end
+
+# the pretend GDELT, and the helper that runs a recorder against it -
+include("recorder_server.jl");
+
+"""
+    test_filters() -> GdeltFilters
+
+The filters of `FILTER_TEXT`, read from a file as the recorder reads them.
+"""
+function test_filters()::GdeltFilters
+
+    path = joinpath(mktempdir(), "filters.toml");
+    write(path, FILTER_TEXT);
+
+    return GdeltSDK._load_filters(path);
+end
+
+@testset "recorder: the batches after the checkpoint" begin
+
+    latest = batch_file(S[5]);
+
+    # nothing after the newest batch, and one batch per 15-minute slot before it -
+    @test GdeltSDK._pending_batches(latest, latest, 672) == String[]
+    @test GdeltSDK._pending_batch_count(latest, latest) == 0
+    @test GdeltSDK._pending_batches(batch_file(S[4]), latest, 672) == [latest]
+    @test GdeltSDK._pending_batches(batch_file(S[3]), latest, 672) == [batch_file(S[4]), latest]
+    @test GdeltSDK._pending_batch_count(batch_file(S[1]), latest) == 4
+
+    # across midnight -
+    @test GdeltSDK._pending_batches("20261031234500.gkg.csv.zip", "20261101001500.gkg.csv.zip", 672) ==
+        ["20261101000000.gkg.csv.zip", "20261101001500.gkg.csv.zip"]
+
+    # a checkpoint that is off the 15-minute grid: every slot after the checkpoint is pending -
+    @test GdeltSDK._pending_batches("20261101000700.gkg.csv.zip", latest, 672) ==
+        [batch_file(S[2]), batch_file(S[3]), batch_file(S[4]), latest]
+    @test GdeltSDK._pending_batch_count("20261101000700.gkg.csv.zip", latest) == 4
+
+    # a newest batch that is off the grid is pending too, after the slots before it -
+    @test GdeltSDK._pending_batches(batch_file(S[1]), "20261101003700.gkg.csv.zip", 672) ==
+        [batch_file(S[2]), batch_file(S[3]), "20261101003700.gkg.csv.zip"]
+    @test GdeltSDK._pending_batches(batch_file(S[1]), "20261101000700.gkg.csv.zip", 672) ==
+        ["20261101000700.gkg.csv.zip"]
+
+    # a checkpoint that is later than the newest batch -
+    @test GdeltSDK._pending_batches(latest, batch_file(S[3]), 672) == String[]
+    @test GdeltSDK._pending_batch_count(latest, batch_file(S[3])) == 0
+
+    # the limit keeps the newest batches -
+    @test GdeltSDK._pending_batches(batch_file(S[1]), latest, 2) == [batch_file(S[4]), latest]
+
+    # the first checkpoint of a data folder: the slot before the newest batch,
+    # so that the newest batch is the one pending batch, on the grid or off it -
+    @test GdeltSDK._slot_before(latest) == batch_file(S[4])
+    @test GdeltSDK._slot_before("20261101003700.gkg.csv.zip") == batch_file(S[3])
+    @test GdeltSDK._pending_batches(GdeltSDK._slot_before(latest), latest, 672) == [latest]
+    @test GdeltSDK._pending_batches(GdeltSDK._slot_before("20261101003700.gkg.csv.zip"),
+        "20261101003700.gkg.csv.zip", 672) == ["20261101003700.gkg.csv.zip"]
+
+    # a very old checkpoint: the count is arithmetic, and only the names inside the limit are built -
+    ancient = "19790101000000.gkg.csv.zip";
+    slots = Dates.value(DateTime(2026, 11, 1, 1) - DateTime(1979, 1, 1)) ÷ (15 * 60 * 1000);
+    @test GdeltSDK._pending_batch_count(ancient, latest) == slots
+    @test GdeltSDK._pending_batches(ancient, latest, 2) == [batch_file(S[4]), latest]
+    @test (@allocated GdeltSDK._pending_batches(ancient, latest, 2)) < 100_000
+end
+
+@testset "recorder: the settings file" begin
+
+    root = mktempdir();
+    path = joinpath(root, "settings.toml");
+
+    # no file -
+    @test occursin(path, halt_reason(() -> GdeltSDK._load_settings(path, root))) == true
+
+    # an empty file gives the defaults -
+    write(path, "");
+    settings = GdeltSDK._load_settings(path, root);
+    @test settings isa GdeltRecorderSettings
+    @test settings.data_dir == joinpath(root, "data")
+    @test (settings.poll_seconds, settings.max_catchup_batches) == (60.0, 672)
+    @test (settings.warn_free_gb, settings.stop_free_gb) == (10.0, 2.0)
+
+    # a relative data folder starts at the root, and an absolute data folder is used as it is -
+    write(path, "data_dir = \"out\"\npoll_seconds = 30\nwarn_free_gb = 5.5\nstop_free_gb = 1\n");
+    settings = GdeltSDK._load_settings(path, root);
+    @test settings.data_dir == joinpath(root, "out")
+    @test (settings.poll_seconds, settings.warn_free_gb, settings.stop_free_gb) == (30.0, 5.5, 1.0)
+    elsewhere = mktempdir();
+    write(path, "data_dir = $(repr(elsewhere))\n");
+    @test GdeltSDK._load_settings(path, root).data_dir == elsewhere
+
+    # a catch-up limit below 1 becomes 1 -
+    write(path, "max_catchup_batches = 0\n");
+    @test GdeltSDK._load_settings(path, root).max_catchup_batches == 1
+
+    # a value that would switch a safeguard off halts, and the reason names the file and the key -
+    for (text, key) ∈ [("poll_seconds = 0\n", "poll_seconds"), ("poll_seconds = 0.5\n", "poll_seconds"),
+        ("poll_seconds = \"fast\"\n", "poll_seconds"), ("poll_seconds = nan\n", "poll_seconds"),
+        ("poll_seconds = inf\n", "poll_seconds"), ("poll_seconds = true\n", "poll_seconds"),
+        ("stop_free_gb = nan\n", "stop_free_gb"), ("stop_free_gb = \"two\"\n", "stop_free_gb"),
+        ("stop_free_gb = -0.5\n", "stop_free_gb"), ("warn_free_gb = -1\n", "warn_free_gb"),
+        ("warn_free_gb = inf\n", "warn_free_gb"), ("max_catchup_batches = 1.5\n", "max_catchup_batches"),
+        ("max_catchup_batches = \"all\"\n", "max_catchup_batches"), ("data_dir = 5\n", "data_dir"),
+        ("data_dir = \"\"\n", "data_dir"), ("pol_seconds = 30\n", "pol_seconds")]
+        write(path, text);
+        reason = halt_reason(() -> GdeltSDK._load_settings(path, root));
+        @test occursin(path, reason) == true
+        @test occursin("`$(key)`", reason) == true
+    end
+
+    # a file that is not TOML -
+    write(path, "poll_seconds = [\n");
+    @test occursin(path, halt_reason(() -> GdeltSDK._load_settings(path, root))) == true
+end
+
+@testset "recorder: connecting" begin
+
+    # connecting reads the two files of config/, makes no request, and writes no file -
+    dir = joinpath(mktempdir(), "data");
+    root = fake_root(dir);
+    recorder = connect_recorder(root);
+    @test recorder isa GdeltRecorder
+    @test recorder.settings.data_dir == dir
+    @test recorder.filters.version == FILTER_VERSION
+    @test recorder.client.data_base_url == GDELT_DATA_BASE_URL
+    @test recorder.running == false
+    @test isdir(dir) == false
+
+    # no settings file: the halt is written as a heartbeat to data/ under the root,
+    # over the heartbeat of an earlier run, so that the watchdog reports the halt -
+    root = mktempdir();
+    mkpath(joinpath(root, "data", "state"));
+    write(joinpath(root, "data", "state", "heartbeat.toml"), "state = \"finished\"\nunix = 1.0\n");
+    @test occursin("settings.toml", halt_reason(() -> connect_recorder(root))) == true
+    beat = read_beat(joinpath(root, "data"));
+    @test beat["state"] == "halted"
+    @test occursin("settings.toml", beat["reason"]) == true
+
+    # a filter file with nothing to search for, and no filter file: the heartbeat
+    # goes to the data folder of the settings -
+    dir = mktempdir();
+    root = fake_root(dir);
+    write(joinpath(root, "config", "filters.toml"), "keywords = []\n");
+    @test occursin("filters.toml", halt_reason(() -> connect_recorder(root))) == true
+    @test read_beat(dir)["state"] == "halted"
+    rm(joinpath(dir, "state", "heartbeat.toml"));
+    rm(joinpath(root, "config", "filters.toml"));
+    @test occursin("filters.toml", halt_reason(() -> connect_recorder(root))) == true
+    @test read_beat(dir)["state"] == "halted"
+
+    # a recorder that runs holds the data folder: the heartbeat belongs to that recorder, and stays -
+    lock = GdeltSDK._claim_lock!(dir);
+    write(joinpath(dir, "state", "heartbeat.toml"), "state = \"waiting\"\nunix = 1.0\n");
+    @test_throws GdeltRecorderHalt connect_recorder(root)
+    @test read_beat(dir)["state"] == "waiting"
+    GdeltSDK._release_lock!(lock);
+end
+
+@testset "recorder: the heartbeat file" begin
+
+    dir = mktempdir();
+    GdeltSDK._write_heartbeat!(dir, Dict{String,Any}("state" => "waiting", "behind" => nothing,
+        "counters" => Dict{String,Any}("a" => 1)));
+    beat = read_beat(dir);
+    @test beat["state"] == "waiting"
+    @test beat["counters"]["a"] == 1
+    @test haskey(beat, "behind") == false
+    @test beat["pid"] == getpid()
+    @test abs(beat["unix"] - time()) < 60
+    @test isnothing(match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", beat["time"])) == false
+    @test isempty(part_files(dir)) == true
+end
+
+@testset "recorder: the first run starts with the newest batch" begin
+
+    dir = mktempdir();
+    fake = FakeGdelt(S, S[5]);
+    run = run_fake(dir, fake);
+
+    # the newest batch is saved, and no older batch -
+    @test isfile(meta_file(dir, S[5])) == true
+    @test isfile(meta_file(dir, S[4])) == false
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+    @test occursin("starting with the newest batch", log_of(dir)) == true
+    @test run.waits == [10.0]
+
+    # the newest batch is checked against GDELT's list, and the time of the download is the clock's -
+    info = TOML.parsefile(meta_file(dir, S[5]));
+    @test info["md5_verified"] == true
+    @test info["downloaded_at_utc"] == "2026-11-01T01:05:00Z"
+
+    # the filter file of the version is kept beside the matches -
+    @test read(joinpath(dir, "matches", FILTER_VERSION, "filters.toml"), String) == FILTER_TEXT
+
+    # the list was read once and the zip once, from the host of the client -
+    @test fake.asked == ["lastupdate.txt", batch_file(S[5])]
+
+    # the heartbeat while the recorder waits for the next cycle -
+    beat = run.beats[1];
+    @test beat["state"] == "waiting"
+    @test beat["pid"] == getpid()
+    @test beat["behind_batches"] == 0
+    @test beat["latest_available"] == batch_file(S[5])
+    @test beat["latest_done"] == batch_file(S[5])
+    @test beat["failures"] == 0
+    @test beat["free_gb"] == 100.0
+    @test beat["filter_version"] == FILTER_VERSION
+    @test beat["counters"]["cycles"] == 1
+    @test beat["counters"]["batches_saved"] == 1
+    @test beat["counters"]["rows_total"] == 2
+    @test beat["counters"]["rows_matched"] == 1
+    @test beat["counters"]["rows_malformed"] == 0
+    @test abs(beat["last_saved_unix"] - time()) < 60
+
+    # the run was stopped: the last heartbeat says so, and the lock is free -
+    @test read_beat(dir)["state"] == "stopped"
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+    @test run.recorder.running == false
+    @test run.recorder.batches_saved == 1
+end
+
+@testset "recorder: catching up after a stop" begin
+
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
+    run = run_fake(dir, FakeGdelt(S, S[5]));
+
+    for stamp ∈ S[2:5]
+        @test isfile(meta_file(dir, stamp)) == true
+    end
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+    @test occursin("Catching up: 4 batches", log_of(dir)) == true
+
+    # only the newest batch is in GDELT's list, so only the newest batch is checked against the list -
+    @test TOML.parsefile(meta_file(dir, S[2]))["md5_verified"] == false
+    @test TOML.parsefile(meta_file(dir, S[5]))["md5_verified"] == true
+
+    @test run.beats[1]["counters"]["batches_saved"] == 4
+    @test run.beats[1]["behind_batches"] == 0
+end
+
+@testset "recorder: nothing new to record" begin
+
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    run = run_fake(dir, fake; pauses = 2);
+
+    @test run.waits == [10.0, 10.0]
+    @test run.beats[2]["counters"]["cycles"] == 2
+    @test run.beats[2]["counters"]["batches_saved"] == 1
+
+    # the list is read every cycle, and the zip once -
+    @test asked_for(fake, "lastupdate.txt") == 2
+    @test asked_for(fake, batch_file(S[5])) == 1
+end
+
+@testset "recorder: GDELT cannot be reached, then answers again" begin
+
+    # every request fails with no answer for six cycles -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    fake.down = true;
+    function back_after_six(number::Int)::Nothing
+        if (number == 6)
+            fake.down = false;
+        end
+        return nothing;
+    end
+    run = run_fake(dir, fake; pauses = 7, on_pause = back_after_six);
+
+    # the wait doubles from 30 seconds to 5 minutes, and is 10 seconds again after a cycle that worked -
+    @test run.waits == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 10.0]
+    @test run.beats[2]["state"] == "retrying"
+    @test run.beats[2]["failures"] == 2
+    @test occursin("no response", log_of(dir)) == true
+
+    # no batch is recorded as missing during the outage, and the batch is saved after it -
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test isfile(meta_file(dir, S[5])) == true
+    @test run.beats[7]["state"] == "waiting"
+    @test run.beats[7]["failures"] == 0
+    @test run.beats[7]["counters"]["batches_given_up"] == 0
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+
+    # the list answers, and the connection of the zip breaks for ten cycles. A
+    # failure with no HTTP status never counts against the batch -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[4]));
+    fake = FakeGdelt(S[5:5], S[5]);
+    push!(fake.drop, batch_file(S[5]));
+    function whole_after_ten(number::Int)::Nothing
+        if (number == 10)
+            empty!(fake.drop);
+        end
+        return nothing;
+    end
+    run = run_fake(dir, fake; pauses = 11, on_pause = whole_after_ten);
+
+    @test run.beats[10]["state"] == "retrying"
+    @test run.beats[10]["latest_done"] == batch_file(S[4])
+    @test run.beats[10]["counters"]["batches_given_up"] == 0
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test asked_for(fake, batch_file(S[5])) == 11
+    @test isfile(meta_file(dir, S[5])) == true
+    @test run.beats[11]["counters"]["batches_saved"] == 1
+end
+
+@testset "recorder: an older batch that GDELT does not have is given up" begin
+
+    # GDELT has no batch S[3]: two cycles with HTTP 404, then the recorder moves on -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
+    fake = FakeGdelt([S[1], S[2], S[4], S[5]], S[5]);
+    run = run_fake(dir, fake; pauses = 2);
+
+    @test run.waits == [30.0, 10.0]
+    @test isfile(meta_file(dir, S[2])) == true
+    @test isfile(meta_file(dir, S[3])) == false
+    @test isfile(meta_file(dir, S[4])) == true
+    @test isfile(meta_file(dir, S[5])) == true
+    @test occursin(S[3], read(joinpath(dir, "state", "missing_batches.txt"), String)) == true
+    @test occursin("Giving up on batch $(batch_file(S[3]))", log_of(dir)) == true
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+    @test run.beats[1]["counters"]["batches_given_up"] == 0
+    @test run.beats[2]["counters"]["batches_saved"] == 3
+    @test run.beats[2]["counters"]["batches_given_up"] == 1
+    @test asked_for(fake, batch_file(S[3])) == 2
+
+    # a cycle with HTTP 503 does not count toward the two cycles with HTTP 404 -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[2]));
+    fake = FakeGdelt([S[4], S[5]], S[5]);
+    fake.status[batch_file(S[3])] = 503;
+    function gone_after_one(number::Int)::Nothing
+        if (number == 1)
+            delete!(fake.status, batch_file(S[3]));
+        end
+        return nothing;
+    end
+    run = run_fake(dir, fake; pauses = 3, on_pause = gone_after_one);
+
+    @test run.waits == [30.0, 60.0, 10.0]
+    @test run.beats[2]["counters"]["batches_given_up"] == 0
+    @test run.beats[3]["counters"]["batches_given_up"] == 1
+    @test asked_for(fake, batch_file(S[3])) == 3
+end
+
+@testset "recorder: more missed batches than the catch-up limit" begin
+
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
+    fake = FakeGdelt(S, S[5]);
+    run = run_fake(dir, fake; catchup = 2);
+
+    # the two newest batches are recorded, and the two before them are written down as missing -
+    @test isfile(meta_file(dir, S[2])) == false
+    @test isfile(meta_file(dir, S[3])) == false
+    @test isfile(meta_file(dir, S[4])) == true
+    @test isfile(meta_file(dir, S[5])) == true
+    @test asked_for(fake, batch_file(S[2])) == 0
+    @test asked_for(fake, batch_file(S[3])) == 0
+    missing_text = read(joinpath(dir, "state", "missing_batches.txt"), String);
+    @test occursin("2 batches from $(batch_file(S[2])) to $(batch_file(S[3]))", missing_text) == true
+    @test run.beats[1]["counters"]["batches_saved"] == 2
+    @test run.beats[1]["counters"]["batches_given_up"] == 2
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+end
+
+@testset "recorder: the newest batch is checked against GDELT's list" begin
+
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    fake.wrong_hash = true;
+    run = run_fake(dir, fake; pauses = 2);
+
+    @test run.waits == [30.0, 60.0]
+    @test isfile(meta_file(dir, S[5])) == false
+    @test isfile(joinpath(dir, "raw_zips", batch_file(S[5]))) == false
+    @test occursin("MD5 hash", log_of(dir)) == true
+    @test run.beats[2]["state"] == "retrying"
+    @test run.beats[2]["counters"]["batches_saved"] == 0
+
+    # the checkpoint names the slot before the newest batch, so the newest batch stays pending -
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[4])
+    @test run.beats[2]["behind_batches"] == 1
+end
+
+@testset "recorder: a first batch that fails is not forgotten when GDELT lists the next batch" begin
+
+    # no checkpoint. The list gives a wrong hash for the newest batch, S[4], and
+    # then moves on to S[5] -
+    dir = mktempdir();
+    fake = FakeGdelt(S[4:5], S[4]);
+    fake.wrong_hash = true;
+    function list_moves_on(number::Int)::Nothing
+        if (number == 1)
+            fake.newest = batch_file(S[5]);
+            fake.wrong_hash = false;
+        end
+        return nothing;
+    end
+    run = run_fake(dir, fake; pauses = 8, on_pause = list_moves_on);
+
+    # both batches are pending in the second cycle -
+    @test run.beats[2]["behind_batches"] == 2
+
+    # the hash that the list gave for S[4] is remembered after the list has moved
+    # on: the same bytes are refused in every cycle, one request per cycle -
+    @test run.waits == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 300.0, 10.0]
+    @test asked_for(fake, batch_file(S[4])) == 8
+    @test run.beats[7]["counters"]["batches_given_up"] == 0
+
+    # after eight cycles the recorder gives up on S[4], writes the batch down as missing, and records S[5] -
+    @test run.beats[8]["counters"]["batches_given_up"] == 1
+    @test run.beats[8]["counters"]["batches_saved"] == 1
+    @test isfile(meta_file(dir, S[4])) == false
+    @test isfile(meta_file(dir, S[5])) == true
+    @test occursin(batch_file(S[4]), read(joinpath(dir, "state", "missing_batches.txt"), String)) == true
+end
+
+@testset "recorder: a batch that is on disk is finished without a request" begin
+
+    # a recorder that stopped after the gzip and before the description leaves
+    # the backup zip, the gzip, and no description -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[4]));
+    fake = FakeGdelt(S[5:5], S[5]);
+    GdeltSDK._store_batch!(fake.zips[batch_file(S[5])], batch_file(S[5]), test_filters(), dir);
+    rm(meta_file(dir, S[5]));
+    fake.status[batch_file(S[5])] = 404;
+    run = run_fake(dir, fake);
+
+    @test asked_for(fake, batch_file(S[5])) == 0
+    @test isfile(meta_file(dir, S[5])) == true
+    @test run.beats[1]["counters"]["batches_saved"] == 1
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+
+    # the bytes of the backup are the bytes of GDELT's list, so the check holds for the backup too -
+    @test TOML.parsefile(meta_file(dir, S[5]))["md5_verified"] == true
+
+    # a recorder that stopped after the description and before the checkpoint
+    # leaves a complete batch, which is counted and not downloaded again -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[4]));
+    fake = FakeGdelt(S[5:5], S[5]);
+    GdeltSDK._store_batch!(fake.zips[batch_file(S[5])], batch_file(S[5]), test_filters(), dir);
+    fake.status[batch_file(S[5])] = 404;
+    run = run_fake(dir, fake);
+
+    @test asked_for(fake, batch_file(S[5])) == 0
+    @test run.beats[1]["counters"]["batches_repeat"] == 1
+    @test run.beats[1]["counters"]["batches_saved"] == 0
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+    @test occursin("already saved", log_of(dir)) == true
+end
+
+@testset "recorder: the disk and the deadline are checked before each batch" begin
+
+    # the free space drops under the stop limit while the second of four batches downloads -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
+    fake = FakeGdelt(S, S[5]);
+    disk = FakeDisk(100e9);
+    function disk_fills(name::String)::Nothing
+        if (name == batch_file(S[3]))
+            disk.free = 1e9;
+        end
+        return nothing;
+    end
+    fake.hook = disk_fills;
+    function use_disk(recorder::GdeltRecorder)::Nothing
+        recorder.free_space = disk;
+        return nothing;
+    end
+    reason = halt_reason(() -> run_fake(dir, fake; prepare = use_disk));
+
+    @test occursin("GB free", reason) == true
+    @test isfile(meta_file(dir, S[3])) == true
+    @test isfile(meta_file(dir, S[4])) == false
+    @test asked_for(fake, batch_file(S[4])) == 0
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[3])
+    @test read_beat(dir)["state"] == "halted"
+    @test occursin("GB free", read_beat(dir)["reason"]) == true
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+
+    # a disk that is nearly full halts the recorder before the first request -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    function small_disk(recorder::GdeltRecorder)::Nothing
+        recorder.free_space = FakeDisk(1e9);
+        return nothing;
+    end
+    @test_throws GdeltRecorderHalt run_fake(dir, fake; prepare = small_disk)
+    @test isempty(fake.asked) == true
+    @test read_beat(dir)["state"] == "halted"
+
+    # a disk under the warning limit is a line in the log, and the recorder goes on -
+    dir = mktempdir();
+    function low_disk(recorder::GdeltRecorder)::Nothing
+        recorder.free_space = FakeDisk(5e9);
+        return nothing;
+    end
+    run_fake(dir, FakeGdelt(S[5:5], S[5]); prepare = low_disk);
+    @test occursin("WARN Disk space is low: 5.0 GB free", log_of(dir)) == true
+    @test isfile(meta_file(dir, S[5])) == true
+
+    # a run of 600 seconds whose time is up while the second of four batches downloads -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[1]));
+    fake = FakeGdelt(S, S[5]);
+    clock = FakeClock(DateTime(2026, 11, 1, 1, 5));
+    function time_passes(name::String)::Nothing
+        if (name == batch_file(S[3]))
+            clock.now = clock.now + Second(1000);
+        end
+        return nothing;
+    end
+    fake.hook = time_passes;
+    function use_clock(recorder::GdeltRecorder)::Nothing
+        recorder.clock = clock;
+        return nothing;
+    end
+    run = run_fake(dir, fake; prepare = use_clock, duration_seconds = 600);
+
+    @test isfile(meta_file(dir, S[3])) == true
+    @test isfile(meta_file(dir, S[4])) == false
+    @test asked_for(fake, batch_file(S[4])) == 0
+    @test isempty(run.waits) == true
+    @test read_beat(dir)["state"] == "finished"
+    @test occursin("Recorder finished", log_of(dir)) == true
+
+    # a run of zero seconds starts, makes no request, and finishes -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    run_fake(dir, fake; duration_seconds = 0);
+    @test isempty(fake.asked) == true
+    @test read_beat(dir)["state"] == "finished"
+end
+
+@testset "recorder: the heartbeat is rewritten during a long download" begin
+
+    # the zip takes 1.5 seconds, and the heartbeat is due every 0.2 seconds -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    fake.delay[batch_file(S[5])] = 1.5;
+    seen = Dict{String,Any}[];
+    function look_at_heartbeat(name::String)::Nothing
+        if (name == batch_file(S[5]))
+            beat = read_beat(dir);
+            beat["age"] = time() - beat["unix"];
+            push!(seen, beat);
+        end
+        return nothing;
+    end
+    fake.hook = look_at_heartbeat;
+    function beat_often(recorder::GdeltRecorder)::Nothing
+        recorder.heartbeat_seconds = 0.2;
+        return nothing;
+    end
+    run_fake(dir, fake; prepare = beat_often);
+
+    @test length(seen) == 1
+    @test seen[1]["state"] == "working"
+    @test seen[1]["age"] < 1.0
+end
+
+@testset "recorder: the heartbeat task does not write over a newer heartbeat" begin
+
+    # a disk that takes 0.3 seconds to answer keeps the record loop inside the
+    # writing of a heartbeat, while the heartbeat task comes due and waits its turn -
+    dir = mktempdir();
+    recorder = fake_recorder(dir, "http://127.0.0.1:1");
+    function slow_disk(path::AbstractString)::Float64
+        sleep(0.3);
+        return 100e9;
+    end
+    recorder.free_space = slow_disk;
+    recorder.heartbeat_seconds = 0.05;
+    recorder.running = true;
+    recorder.run_number = 1;
+    task = @async GdeltSDK._beat_loop(recorder, 1);
+
+    # the last heartbeat of the record loop -
+    GdeltSDK._publish_heartbeat!(recorder, "waiting");
+    recorder.running = false;
+    GdeltSDK._publish_heartbeat!(recorder, "stopped");
+    wait(task);
+    @test read_beat(dir)["state"] == "stopped"
+    @test recorder.state == "stopped"
+
+    # a heartbeat of the task carries the state of the moment it is written -
+    recorder.running = true;
+    recorder.run_number = 2;
+    task = @async GdeltSDK._beat_loop(recorder, 2);
+    GdeltSDK._publish_heartbeat!(recorder, "working");
+    GdeltSDK._publish_heartbeat!(recorder, "waiting");
+    sleep(1.0);
+    @test read_beat(dir)["state"] == "waiting"
+    recorder.running = false;
+    wait(task);
+end
+
+@testset "recorder: the time of the last saved batch" begin
+
+    # giving up on a batch moves the checkpoint, and not the time of the last saved batch -
+    dir = mktempdir();
+    recorder = fake_recorder(dir, "http://127.0.0.1:1");
+    recorder.last_saved_unix = 1000.0;
+    recorder.last_batch_unix = 1000.0;
+    redirect_stdout(devnull) do
+        GdeltSDK._give_up!(recorder, batch_file(S[3]), "HTTP 404");
+    end
+    @test recorder.last_saved_unix == 1000.0
+    @test recorder.last_batch_unix > 1000.0
+    @test recorder.batches_given_up == 1
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[3])
+    @test occursin("$(batch_file(S[3])) HTTP 404", read(joinpath(dir, "state", "missing_batches.txt"), String)) == true
+
+    # a new run carries the time over from the heartbeat of the run before -
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, batch_file(S[5]));
+    write(joinpath(dir, "state", "heartbeat.toml"), "state = \"stopped\"\nunix = 5.0\nlast_saved_unix = 1234.5\n");
+    run = run_fake(dir, FakeGdelt(S[5:5], S[5]));
+    @test run.beats[1]["last_saved_unix"] == 1234.5
+    @test run.beats[1]["counters"]["batches_saved"] == 0
+end
+
+@testset "recorder: a bad zip is a problem with one batch, and a defect of the code is a crash" begin
+
+    # a zip with two files is retried like any bad download -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    io = IOBuffer();
+    writer = ZipWriter(io);
+    zip_newfile(writer, "a.csv");
+    write(writer, "x");
+    zip_newfile(writer, "b.csv");
+    write(writer, "y");
+    close(writer);
+    fake.zips[batch_file(S[5])] = take!(io);
+    run = run_fake(dir, fake);
+    @test run.beats[1]["state"] == "retrying"
+    @test occursin("not a zip that can be read", log_of(dir)) == true
+    @test isfile(meta_file(dir, S[5])) == false
+
+    # every row with the wrong number of columns: GDELT changed the format, and the recorder halts -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    fake.zips[batch_file(S[5])] = zip_of("a\tb\n");
+    @test occursin("format", halt_reason(() -> run_fake(dir, fake))) == true
+    @test read_beat(dir)["state"] == "halted"
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[4])
+
+    # an error that is not about the batch leaves record!, and no batch is written down as missing -
+    dir = mktempdir();
+    fake = FakeGdelt(S[5:5], S[5]);
+    function broken_clock()::DateTime
+        error("the clock broke");
+    end
+    function break_clock(recorder::GdeltRecorder)::Nothing
+        recorder.clock = broken_clock;
+        return nothing;
+    end
+    @test_throws ErrorException run_fake(dir, fake; prepare = break_clock)
+    beat = read_beat(dir);
+    @test beat["state"] == "crashed"
+    @test occursin("the clock broke", beat["reason"]) == true
+    @test occursin("ERROR Crashed", log_of(dir)) == true
+    @test isfile(joinpath(dir, "state", "missing_batches.txt")) == false
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+end
+
+@testset "recorder: GDELT's list of the newest files" begin
+
+    # the English GKG zip of the list, with its size and its hash -
+    fake = FakeGdelt(S[5:5], S[5]);
+    server, base_url = fake_server(fake);
+    try
+        recorder = fake_recorder(mktempdir(), base_url);
+        listing = GdeltSDK._latest_gkg(recorder);
+        zip = fake.zips[batch_file(S[5])];
+        @test listing == (name = batch_file(S[5]), size = length(zip), md5 = bytes2hex(md5(zip)))
+    finally
+        close(server);
+    end
+
+    # a list that names no English GKG zip -
+    function list_without_gkg(request::HTTP.Request)::HTTP.Response
+        return HTTP.Response(200, "1 abc http://data.gdeltproject.org/gdeltv2/20261101010000.export.CSV.zip\n");
+    end
+    server, base_url = start_server(list_without_gkg);
+    try
+        recorder = fake_recorder(mktempdir(), base_url);
+        @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._latest_gkg(recorder)
+    finally
+        close(server);
+    end
+end
+
+@testset "recorder: a checkpoint that is later than the newest batch" begin
+
+    dir = mktempdir();
+    GdeltSDK._save_checkpoint!(dir, "20261101013000.gkg.csv.zip");
+    fake = FakeGdelt(S[5:5], S[5]);
+    run = run_fake(dir, fake; pauses = 2);
+
+    # nothing is recorded, and the log says why, once -
+    @test run.beats[2]["counters"]["batches_saved"] == 0
+    @test run.beats[2]["behind_batches"] == 0
+    @test asked_for(fake, batch_file(S[5])) == 0
+    @test length(findall("is later than the newest batch", log_of(dir))) == 1
+end
+
+@testset "recorder: one recorder per data folder, and the ways a run ends" begin
+
+    # a second recorder on a data folder that is held halts, and writes no file there -
+    dir = mktempdir();
+    lock = GdeltSDK._claim_lock!(dir);
+    before = files_under(dir);
+    fake = FakeGdelt(S[5:5], S[5]);
+    @test occursin("process $(getpid())", halt_reason(() -> run_fake(dir, fake))) == true
+    @test files_under(dir) == before
+    @test isempty(fake.asked) == true
+    GdeltSDK._release_lock!(lock);
+
+    # Control+C ends the run in the ordinary way: record! returns, and the heartbeat says stopped -
+    dir = mktempdir();
+    function interrupt(seconds::Real)::Nothing
+        throw(InterruptException());
+    end
+    function interrupt_at_wait(recorder::GdeltRecorder)::Nothing
+        recorder.pause = interrupt;
+        return nothing;
+    end
+    run = run_fake(dir, FakeGdelt(S[5:5], S[5]); prepare = interrupt_at_wait);
+    @test run.recorder.running == false
+    @test read_beat(dir)["state"] == "stopped"
+    @test occursin("INFO Stopped", log_of(dir)) == true
+    @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+    @test isfile(meta_file(dir, S[5])) == true
+
+    # a recorder records once at a time -
+    recorder = fake_recorder(mktempdir(), "http://127.0.0.1:1");
+    recorder.running = true;
+    @test_throws ArgumentError record!(recorder)
+    @test_throws ArgumentError record_once!(recorder)
+
+    # the length of a timed run is a number of seconds, zero or more -
+    recorder.running = false;
+    for seconds ∈ [-1, NaN, Inf]
+        @test_throws ArgumentError record!(recorder; duration_seconds = seconds)
+    end
+    @test isdir(recorder.settings.data_dir) == false || isempty(files_under(recorder.settings.data_dir)) == true
+end
+
+@testset "recorder: recording the newest batch once" begin
+
+    dir = mktempdir();
+    fake = FakeGdelt(S[4:5], S[5]);
+    held = Bool[];
+    function look_at_lock(name::String)::Nothing
+        push!(held, isfile(joinpath(dir, "state", "recorder.pid")));
+        return nothing;
+    end
+    fake.hook = look_at_lock;
+    server, base_url = fake_server(fake);
+    try
+        recorder = fake_recorder(dir, base_url);
+
+        # the newest batch is saved in the data folder of the settings, under the lock -
+        result = record_once!(recorder);
+        @test result == (file = batch_file(S[5]), status = :saved, total = 2, matched = 1, malformed = 0)
+        @test held == [true, true]
+        @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+        @test TOML.parsefile(meta_file(dir, S[5]))["md5_verified"] == true
+        @test read(joinpath(dir, "matches", FILTER_VERSION, "filters.toml"), String) == FILTER_TEXT
+
+        # the checkpoint of the continuous recorder is not touched -
+        @test isfile(joinpath(dir, "state", "last_batch.txt")) == false
+
+        # a second call finds the batch complete -
+        @test record_once!(recorder).status == :skipped
+        @test asked_for(fake, batch_file(S[5])) == 1
+
+        # a download that fails the check of GDELT's list is an error, and nothing is saved -
+        fake.newest = batch_file(S[4]);
+        fake.wrong_hash = true;
+        failure = nothing;
+        try
+            record_once!(recorder);
+        catch exception
+            failure = exception;
+        end
+        @test failure isa GdeltError
+        @test failure.status == 200
+        @test failure.url == "$(base_url)/gdeltv2/$(batch_file(S[4]))"
+        @test occursin("MD5 hash", failure.message) == true
+        @test isfile(meta_file(dir, S[4])) == false
+        @test isfile(joinpath(dir, "state", "recorder.pid")) == false
+
+        # the disk limit of the settings holds -
+        recorder.free_space = FakeDisk(1e9);
+        @test occursin("GB free", halt_reason(() -> record_once!(recorder))) == true
+
+        # a data folder that another recorder holds -
+        recorder.free_space = FakeDisk(100e9);
+        lock = GdeltSDK._claim_lock!(dir);
+        @test_throws GdeltRecorderHalt record_once!(recorder)
+        GdeltSDK._release_lock!(lock);
+    finally
+        close(server);
+    end
+end
+
+# the tests of the parts of the recorder that are not in the package yet -
+include("recorder_old.jl");

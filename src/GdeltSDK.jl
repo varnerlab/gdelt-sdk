@@ -29,7 +29,7 @@ module GdeltSDK
     import JSON # parse the JSON text that the GDELT query APIs return
     import Dates: DateTime, Date, now, UTC # the time stamps of the files and the records
     import Dates: format, @dateformat_str # reading and writing a time stamp as text
-    import Dates: Day # how long the recorder keeps a backup
+    import Dates: Day, Minute, Millisecond, unix2datetime # the recorder: the age of a backup, and the 15-minute slots of the batches
     import DataFrames: DataFrame, metadata, metadata! # tables for the responses
     import CodecZlib: GzipDecompressor # unpack the gzip files of GDELT
     import CodecZlib: GzipCompressor, ZlibError # the recorder packs the rows it keeps, and a damaged zip raises ZlibError
@@ -54,6 +54,8 @@ module GdeltSDK
     include("Network.jl")        # the pacing, the HTTP call, and the api(...) and download(...) methods
     include("Filter.jl")         # the filters of the recorder: which rows of a GKG file to keep
     include("Storage.jl")        # the files of the recorder's data folder, and its lock
+    include("Watchdog.jl")       # the heartbeat of the recorder
+    include("Recorder.jl")       # the recorder: the record loop, and its public methods
 
     # ---------------------------------------------------------------------
     # what do we export?
@@ -71,7 +73,8 @@ module GdeltSDK
     export GDELT_API_BASE_URL, GDELT_DATA_BASE_URL
 
     # the recorder -
-    export GdeltFilters, GdeltRecorderHalt
+    export GdeltRecorder, GdeltRecorderSettings, GdeltFilters, GdeltRecorderHalt
+    export connect_recorder, record!, record_once!, stop!
 
     # the abstract types -
     export AbstractGdeltEndpointModel, AbstractGdeltQueryEndpointModel

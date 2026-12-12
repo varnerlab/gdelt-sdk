@@ -8,11 +8,16 @@
 #   julia --project=. --startup-file=no -e 'using Pkg; Pkg.test()'
 # =============================================================================
 using Test
+using Logging
+
+# the local servers of the tests announce every start and every stop. Show
+# warnings and errors only, so that a failed test is easy to find in the output -
+global_logger(ConsoleLogger(stderr, Logging.Warn));
 
 include("server.jl"); # the local server of the tests, and the fixtures
 
 @testset "GdeltSDK" begin
-    include("recorder.jl"); # the recorder, which this package does not hold yet
+    include("recorder.jl"); # the recorder
     include("client.jl");   # the client and the error
     include("query.jl");       # the query APIs
     include("utility.jl");     # the functions that turn the bytes of a GDELT file into a table
