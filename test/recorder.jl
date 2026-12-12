@@ -160,3 +160,349 @@ end
     write(path, "keywords = [\n");
     @test_throws ArgumentError GdeltSDK._load_filters(path)
 end
+
+"""
+    zip_of(text::String) -> Vector{UInt8}
+
+The bytes of a zip that holds one file with the content `text`, the form of a
+GKG zip that GDELT publishes.
+"""
+function zip_of(text::String)::Vector{UInt8}
+
+    io = IOBuffer();
+    writer = ZipWriter(io);
+    zip_newfile(writer, "batch.gkg.csv");
+    write(writer, text);
+    close(writer);
+
+    return take!(io);
+end
+
+"""
+    damaged(zipbytes::Vector{UInt8}, word::String) -> Vector{UInt8}
+
+A copy of the zip `zipbytes` with one bit changed inside `word`, a word of the
+file that the zip holds. The copy still starts like a zip, and fails the CRC
+check of its entry.
+"""
+function damaged(zipbytes::Vector{UInt8}, word::String)::Vector{UInt8}
+
+    bytes = copy(zipbytes);
+    spot = first(findfirst(Vector{UInt8}(word), bytes));
+    bytes[spot] = xor(bytes[spot], 0x01);
+
+    return bytes;
+end
+
+"""
+    part_files(folder::String) -> Vector{String}
+
+Every file under `folder` whose name ends in `.part`, the temporary name of a
+file that the recorder is writing.
+"""
+function part_files(folder::String)::Vector{String}
+
+    found = String[];
+    for (root, _, files) ∈ walkdir(folder)
+        for file ∈ files
+            if (endswith(file, ".part") == true)
+                push!(found, joinpath(root, file));
+            end
+        end
+    end
+
+    return found;
+end
+
+@testset "recorder: checking a download against GDELT's list" begin
+
+    name = "20261128114500.gkg.csv.zip";
+    data = Vector{UInt8}("abc");
+
+    @test GdeltSDK._verify_download(name, data, 3, "900150983cd24fb0d6963f7d28e17f72") === nothing
+    @test GdeltSDK._verify_download(name, data, 3, "900150983CD24FB0D6963F7D28E17F72") === nothing
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._verify_download(name, data, 4, "900150983cd24fb0d6963f7d28e17f72")
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._verify_download(name, data, 3, repeat("0", 32))
+end
+
+@testset "recorder: the name and the time of a batch" begin
+
+    @test GdeltSDK._batch_time("20261101001500.gkg.csv.zip") == DateTime(2026, 11, 1, 0, 15)
+    @test GdeltSDK._batch_name(DateTime(2026, 11, 1, 0, 15)) == "20261101001500.gkg.csv.zip"
+
+    # 14 digits that are not a date, and a name of another file -
+    @test isnothing(GdeltSDK._batch_time("20261301000000.gkg.csv.zip")) == true
+    @test isnothing(GdeltSDK._batch_time("20261101001500.export.CSV.zip")) == true
+    @test isnothing(GdeltSDK._batch_time("garbage")) == true
+end
+
+@testset "recorder: saving a batch" begin
+
+    dir = mktempdir();
+    name = "20261101000000.gkg.csv.zip";
+    keep = gkg_row(url = "nfl");
+    zipbytes = zip_of(keep * "\n" * gkg_row(url = "weather") * "\n");
+
+    # the matching rows are saved as GDELT wrote them, with a file that describes the batch -
+    first_run = GdeltSDK._store_batch!(zipbytes, name, TEST_FILTERS, dir;
+        downloaded_at = DateTime(2026, 11, 1, 0, 3, 20));
+    @test first_run == (status = :saved, total = 2, matched = 1, malformed = 0)
+    saved = joinpath(dir, "matches", "testversion", "20261101000000.gkg.tsv.gz");
+    @test String(transcode(GzipDecompressor, read(saved))) == keep * "\n"
+    info = TOML.parsefile(GdeltSDK._meta_path(dir, TEST_FILTERS, name));
+    @test info["source_file"] == name
+    @test info["batch_time_utc"] == "2026-11-01T00:00:00Z"
+    @test info["downloaded_at_utc"] == "2026-11-01T00:03:20Z"
+    @test info["filter_version"] == "testversion"
+    @test info["total_rows"] == 2
+    @test info["matched_rows"] == 1
+    @test info["malformed_rows"] == 0
+
+    # the zip is kept as a backup, and no temporary file is left -
+    backup = joinpath(dir, "raw_zips", name);
+    @test read(backup) == zipbytes
+    @test isempty(part_files(dir)) == true
+
+    # a caller that did not check the zip against GDELT's list does not claim the check -
+    @test info["md5_verified"] == false
+    other = "20261101001500.gkg.csv.zip";
+    GdeltSDK._store_batch!(zipbytes, other, TEST_FILTERS, dir; md5_verified = true);
+    @test TOML.parsefile(GdeltSDK._meta_path(dir, TEST_FILTERS, other))["md5_verified"] == true
+
+    # a batch that is complete is skipped -
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == true
+    @test GdeltSDK._store_batch!(zipbytes, name, TEST_FILTERS, dir) ==
+        (status = :skipped, total = 0, matched = 0, malformed = 0)
+
+    # a batch with no matching row still has a gzip, which holds nothing -
+    none = "20261101003000.gkg.csv.zip";
+    result = GdeltSDK._store_batch!(zip_of(gkg_row(url = "weather") * "\n"), none, TEST_FILTERS, dir);
+    @test (result.status, result.total, result.matched) == (:saved, 1, 0)
+    @test isempty(transcode(GzipDecompressor, read(joinpath(dir, "matches", "testversion",
+        "20261101003000.gkg.tsv.gz")))) == true
+
+    # a name that is not the name of a GKG zip is a mistake of the caller -
+    @test_throws ArgumentError GdeltSDK._store_batch!(zipbytes, "20261101000000.export.CSV.zip", TEST_FILTERS, dir)
+end
+
+@testset "recorder: a batch is complete when its gzip and its description both exist" begin
+
+    dir = mktempdir();
+    name = "20261101000000.gkg.csv.zip";
+    keep = gkg_row(url = "nfl");
+    zipbytes = zip_of(keep * "\n");
+    GdeltSDK._store_batch!(zipbytes, name, TEST_FILTERS, dir);
+    saved = joinpath(dir, "matches", "testversion", "20261101000000.gkg.tsv.gz");
+    meta = GdeltSDK._meta_path(dir, TEST_FILTERS, name);
+    backup = joinpath(dir, "raw_zips", name);
+    long_after = DateTime(2026, 12, 1);
+
+    # the gzip is lost and the description survives: the batch is not complete,
+    # the backup is not pruned, and the batch is saved again -
+    rm(saved);
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == false
+    @test isempty(GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = long_after)) == true
+    @test isfile(backup) == true
+    @test GdeltSDK._store_batch!(zipbytes, name, TEST_FILTERS, dir).status == :saved
+    @test String(transcode(GzipDecompressor, read(saved))) == keep * "\n"
+
+    # an empty description, and a description that is not TOML -
+    write(meta, "");
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == false
+    write(meta, "source_file = [\n");
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == false
+    @test isempty(GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = long_after)) == true
+
+    # the description is lost and the gzip survives -
+    rm(meta);
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == false
+    @test GdeltSDK._store_batch!(zipbytes, name, TEST_FILTERS, dir).status == :saved
+    @test GdeltSDK._is_complete(dir, TEST_FILTERS, name) == true
+end
+
+@testset "recorder: a zip that cannot be read" begin
+
+    dir = mktempdir();
+    name = "20261101000000.gkg.csv.zip";
+    backup = joinpath(dir, "raw_zips", name);
+    good = zip_of(gkg_row(url = "nfl") * "\n" * gkg_row(url = "weather") * "\n");
+    bad = damaged(good, "weather");
+    @test bad[1:2] == [0x50, 0x4b]
+
+    # a zip that fails its CRC check is a problem with the batch, and is never kept as a backup -
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._store_batch!(bad, name, TEST_FILTERS, dir)
+    @test isfile(backup) == false
+    @test isnothing(GdeltSDK._read_backup(dir, name)) == true
+
+    # bytes that are not a zip, a zip with two files, and a file with no rows -
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._store_batch!(Vector{UInt8}("<html>"), name, TEST_FILTERS, dir)
+    io = IOBuffer();
+    writer = ZipWriter(io);
+    zip_newfile(writer, "a.csv");
+    write(writer, "x");
+    zip_newfile(writer, "b.csv");
+    write(writer, "y");
+    close(writer);
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._store_batch!(take!(io), name, TEST_FILTERS, dir)
+    @test_throws GdeltSDK._GdeltBatchProblem GdeltSDK._store_batch!(zip_of(""), name, TEST_FILTERS, dir)
+    @test isfile(GdeltSDK._meta_path(dir, TEST_FILTERS, name)) == false
+
+    # a bad backup that an earlier version left behind is not read, and the next good zip replaces it -
+    rm(backup; force = true);
+    mkpath(dirname(backup));
+    write(backup, bad);
+    @test isnothing(GdeltSDK._read_backup(dir, name)) == true
+    @test GdeltSDK._store_batch!(good, name, TEST_FILTERS, dir).status == :saved
+    @test read(backup) == good
+    @test GdeltSDK._read_backup(dir, name) == good
+
+    # every row with the wrong number of columns: GDELT changed the format. The backup is kept -
+    other = "20261101001500.gkg.csv.zip";
+    @test_throws GdeltSDK._GdeltFormatChanged GdeltSDK._store_batch!(zip_of("a\tb\n"), other, TEST_FILTERS, dir)
+    @test isfile(GdeltSDK._meta_path(dir, TEST_FILTERS, other)) == false
+    @test isfile(joinpath(dir, "raw_zips", other)) == true
+
+    # the pruning removes the backup of the complete batch, and keeps the backup that was never processed -
+    @test GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = DateTime(2026, 12, 1)) == [name]
+    @test isfile(joinpath(dir, "raw_zips", other)) == true
+end
+
+@testset "recorder: pruning the backups" begin
+
+    dir = mktempdir();
+    name = "20261101000000.gkg.csv.zip";
+    GdeltSDK._store_batch!(zip_of(gkg_row(url = "nfl") * "\n"), name, TEST_FILTERS, dir);
+    backup = joinpath(dir, "raw_zips", name);
+    saved = joinpath(dir, "matches", "testversion", "20261101000000.gkg.tsv.gz");
+
+    # a backup is kept for seven days after the time of its batch, to the second -
+    @test isempty(GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = DateTime(2026, 11, 5))) == true
+    @test isempty(GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = DateTime(2026, 11, 8))) == true
+    @test isfile(backup) == true
+
+    # a file of raw_zips whose 14 digits are not a date, and a file of another kind, stay where they are -
+    odd = joinpath(dir, "raw_zips", "20261301000000.gkg.csv.zip");
+    write(odd, "x");
+    write(joinpath(dir, "raw_zips", "notes.txt"), "x");
+    @test GdeltSDK._odd_backup_names(dir) == ["20261301000000.gkg.csv.zip"]
+
+    @test GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = DateTime(2026, 11, 8, 0, 0, 1)) == [name]
+    @test isfile(backup) == false
+    @test isfile(odd) == true
+    @test isfile(joinpath(dir, "raw_zips", "notes.txt")) == true
+
+    # the matching rows are never deleted -
+    @test isfile(saved) == true
+
+    # a backup that another filter version processed is kept -
+    other = GdeltFilters(TEST_FILTERS.keywords, TEST_FILTERS.themes, "otherversion", UInt8[]);
+    later = "20261101001500.gkg.csv.zip";
+    GdeltSDK._store_batch!(zip_of(gkg_row(url = "nfl") * "\n"), later, other, dir);
+    @test isempty(GdeltSDK._prune_backups!(dir, TEST_FILTERS; now_utc = DateTime(2026, 12, 1))) == true
+
+    # a data folder with no backups -
+    @test isempty(GdeltSDK._prune_backups!(mktempdir(), TEST_FILTERS; now_utc = DateTime(2026, 12, 1))) == true
+    @test isempty(GdeltSDK._odd_backup_names(mktempdir())) == true
+end
+
+@testset "recorder: the checkpoint and the list of missing batches" begin
+
+    dir = mktempdir();
+    path = joinpath(dir, "state", "last_batch.txt");
+
+    # no checkpoint yet -
+    @test isnothing(GdeltSDK._load_checkpoint(dir)) == true
+
+    GdeltSDK._save_checkpoint!(dir, "20261101001500.gkg.csv.zip");
+    @test read(path, String) == "20261101001500.gkg.csv.zip\n"
+    @test GdeltSDK._load_checkpoint(dir) == "20261101001500.gkg.csv.zip"
+
+    # saving over a checkpoint replaces the name and leaves no temporary file -
+    GdeltSDK._save_checkpoint!(dir, "20261101003000.gkg.csv.zip");
+    @test GdeltSDK._load_checkpoint(dir) == "20261101003000.gkg.csv.zip"
+    @test isempty(part_files(dir)) == true
+
+    # a checkpoint that is not a batch name, or whose 14 digits are not a date,
+    # halts with a message that names the file -
+    for text ∈ ["garbage\n", "20261301000000.gkg.csv.zip\n", ""]
+        write(path, text);
+        @test_throws GdeltRecorderHalt GdeltSDK._load_checkpoint(dir)
+        message = "";
+        try
+            GdeltSDK._load_checkpoint(dir);
+        catch exception
+            message = sprint(showerror, exception);
+        end
+        @test occursin(path, message) == true
+    end
+
+    # a batch is written to the list of missing batches once -
+    missing_path = joinpath(dir, "state", "missing_batches.txt");
+    GdeltSDK._note_missing!(dir, "20261101000000.gkg.csv.zip HTTP status 404");
+    GdeltSDK._note_missing!(dir, "20261101000000.gkg.csv.zip HTTP status 404");
+    lines = readlines(missing_path);
+    @test length(lines) == 1
+    @test endswith(lines[1], " 20261101000000.gkg.csv.zip HTTP status 404") == true
+    @test isnothing(match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ", lines[1])) == false
+    GdeltSDK._note_missing!(dir, "20261101001500.gkg.csv.zip HTTP status 404");
+    @test length(readlines(missing_path)) == 2
+end
+
+@testset "recorder: the log" begin
+
+    dir = mktempdir();
+    redirect_stdout(devnull) do
+        GdeltSDK._log_line(dir, "INFO", "first");
+        GdeltSDK._log_line(dir, "WARN", "second");
+    end
+    lines = readlines(joinpath(dir, "logs", "recorder.log"));
+    @test length(lines) == 2
+    @test endswith(lines[1], "Z INFO first") == true
+    @test endswith(lines[2], "Z WARN second") == true
+end
+
+@testset "recorder: one recorder per data folder" begin
+
+    dir = mktempdir();
+    path = joinpath(dir, "state", "recorder.pid");
+
+    # the lock is a file that holds the process id, and releasing the lock removes the file -
+    lock = GdeltSDK._claim_lock!(dir);
+    @test startswith(read(path, String), string(getpid())) == true
+    GdeltSDK._release_lock!(lock);
+    @test isfile(path) == false
+    GdeltSDK._release_lock!(lock);
+
+    # a lock file that a process which is gone left behind is replaced -
+    write(path, "99999999\n");
+    lock = GdeltSDK._claim_lock!(dir);
+    @test startswith(read(path, String), string(getpid())) == true
+    GdeltSDK._release_lock!(lock);
+
+    # another process holds the lock: the claim halts, names that process, and leaves the file alone -
+    script = "using FileWatching; lock = FileWatching.Pidfile.mkpidlock(ARGS[1]); " *
+        "println(\"locked\"); flush(stdout); sleep(120)";
+    holder = open(ignorestatus(`$(Base.julia_cmd()) --startup-file=no -e $script $path`), "r");
+    try
+        @test readline(holder) == "locked"
+        held = read(path, String);
+        @test_throws GdeltRecorderHalt GdeltSDK._claim_lock!(dir)
+        message = "";
+        try
+            GdeltSDK._claim_lock!(dir);
+        catch exception
+            message = sprint(showerror, exception);
+        end
+        @test occursin("process $(getpid(holder))", message) == true
+        @test read(path, String) == held
+    finally
+        kill(holder, Base.SIGKILL);
+        wait(holder);
+    end
+
+    # the holder was killed and its file is still there: the next claim takes the lock -
+    @test isfile(path) == true
+    lock = GdeltSDK._claim_lock!(dir);
+    @test startswith(read(path, String), string(getpid())) == true
+    GdeltSDK._release_lock!(lock);
+end

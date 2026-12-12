@@ -74,39 +74,6 @@ end
     @test calls[] == 1
 end
 
-# Saving: matching rows are unchanged, a repeat run is skipped, and only old,
-# processed backups are removed. Files go in a temporary folder.
-@testset "storage" begin
-    mktempdir() do dir
-        name = "20261101000000.gkg.csv.zip"
-        keep = make_row(url = "nfl")
-        zipbytes = make_zip(keep * "\n" * make_row(url = "weather") * "\n")
-        first_run = G.process_zip(zipbytes, name, filters, dir)
-        @test (first_run.status, first_run.total, first_run.matched) == (:saved, 2, 1)
-        saved = joinpath(dir, "matches", "testversion", "20261101000000.gkg.tsv.gz")
-        @test String(transcode(GzipDecompressor, read(saved))) == keep * "\n"
-        info = TOML.parsefile(G.meta_path(dir, filters, name))
-        @test info["batch_time_utc"] == "2026-11-01T00:00:00Z"
-        @test G.process_zip(zipbytes, name, filters, dir).status == :skipped
-
-        backup = joinpath(dir, "raw_zips", name)
-        @test isempty(G.prune_backup(dir, filters; now_utc = DateTime(2026, 11, 5)))
-        @test isfile(backup)
-        @test G.prune_backup(dir, filters; now_utc = DateTime(2026, 11, 9)) == [name]
-        @test isfile(saved)
-
-        # A changed format fails and the unprocessed backup is kept
-        other = "20261101001500.gkg.csv.zip"
-        @test_throws G.FormatChanged G.process_zip(make_zip("a\tb\n"), other, filters, dir)
-        @test !isfile(G.meta_path(dir, filters, other))
-        @test isempty(G.prune_backup(dir, filters; now_utc = DateTime(2026, 12, 1)))
-        # An empty file is an ordinary error, not a changed format
-        @test_throws ErrorException G.process_zip(make_zip(""), "20261101003000.gkg.csv.zip", filters, dir)
-        # The details file says whether the hash was checked
-        @test info["md5_verified"] == true
-    end
-end
-
 # ================================================================ Running continuously
 
 # --- Which batches are still to fetch
@@ -370,29 +337,6 @@ end
     @test beat["pid"] == getpid()
     @test abs(beat["unix"] - time()) < 60
     @test !isfile(G.heartbeat_path(dir) * ".part")
-end
-
-@testset "only one copy at a time" begin
-    dir = mktempdir()
-    G.claim_lock!(dir)
-    @test read(G.pid_path(dir), String) == "$(getpid())\n"
-    # This process is not "another copy".
-    G.claim_lock!(dir)
-    write(G.pid_path(dir), "999999\n")
-    @test_throws G.HaltRecorder G.claim_lock!(dir; is_running = pid -> true)
-    @test read(G.pid_path(dir), String) == "999999\n"
-    # A stale file left by a crashed copy is replaced.
-    G.claim_lock!(dir; is_running = pid -> false)
-    @test read(G.pid_path(dir), String) == "$(getpid())\n"
-    G.release_lock!(dir)
-    @test !isfile(G.pid_path(dir))
-    # Releasing leaves another copy's file alone.
-    write(G.pid_path(dir), "999999\n")
-    G.release_lock!(dir)
-    @test isfile(G.pid_path(dir))
-    # The real check: neither this test process nor a missing process is the recorder.
-    @test !G.recorder_running(getpid())
-    @test !G.recorder_running(99999999)
 end
 
 @testset "ending a run" begin
