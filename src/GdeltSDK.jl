@@ -37,11 +37,26 @@ module GdeltSDK
     export AbstractGdeltLookupEndpointModel
 
     # the response handlers -
-    export process_articles_response_dataframe
+    export process_articles_response_dataframe, process_shared_images_response_dataframe
+    export process_timeline_response_dataframe, process_timeline_raw_response_dataframe
+    export process_timeline_info_response_dataframe, process_tonechart_response_dataframe
+    export process_wordcloud_response_dataframe
 
     # the endpoint models -
 
     # DOC 2.0 endpoints -
     export MyGdeltDocArticleListEndpointModel
+    export MyGdeltDocImageCollageEndpointModel
+    export MyGdeltDocImageCollageInfoEndpointModel
+    export MyGdeltDocImageCollageShareEndpointModel
+    export MyGdeltDocTimelineVolumeEndpointModel
+    export MyGdeltDocTimelineVolumeRawEndpointModel
+    export MyGdeltDocTimelineVolumeInfoEndpointModel
+    export MyGdeltDocTimelineToneEndpointModel
+    export MyGdeltDocTimelineLanguageEndpointModel
+    export MyGdeltDocTimelineSourceCountryEndpointModel
+    export MyGdeltDocToneChartEndpointModel
+    export MyGdeltDocWordCloudImageTagsEndpointModel
+    export MyGdeltDocWordCloudImageWebTagsEndpointModel
 
 end # module GdeltSDK

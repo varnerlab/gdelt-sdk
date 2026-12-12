@@ -16,8 +16,31 @@
 # =============================================================================
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
 
-# the form of a time in the JSON of the query APIs, e.g. 20261212T013000Z -
+# the two forms of a time in the JSON of the query APIs: 20261212T013000Z in an
+# article list and in a timeline, and 2024-09-05T16:28:06Z in a list of clips -
 const _GDELT_JSON_TIME_FORMAT = dateformat"yyyymmddTHHMMSSZ";
+const _GDELT_JSON_CLIP_TIME_FORMAT = dateformat"yyyy-mm-ddTHH:MM:SSZ";
+
+# The columns of each table of the query APIs: the key of GDELT's JSON, which is
+# also the name of the column, and the type of the column. A column of the type
+# Any keeps the value as the JSON parser read it, e.g. a list.
+
+# an article of the DOC 2.0 API -
+const _GDELT_ARTICLE_COLUMNS = ["url" => String, "url_mobile" => String, "title" => String,
+    "seendate" => DateTime, "socialimage" => String, "domain" => String, "language" => String,
+    "sourcecountry" => String];
+
+# an image that an article names for social media -
+const _GDELT_SHARED_IMAGE_COLUMNS = ["imageurl" => String, "sourcearticleurl" => String];
+
+# a time step of a timeline, and the two timelines whose time steps hold more -
+const _GDELT_TIMELINE_COLUMNS = ["series" => String, "date" => DateTime, "value" => Float64];
+const _GDELT_TIMELINE_RAW_COLUMNS = vcat(_GDELT_TIMELINE_COLUMNS, ["norm" => Float64]);
+const _GDELT_TIMELINE_INFO_COLUMNS = vcat(_GDELT_TIMELINE_COLUMNS, ["toparts" => Any]);
+
+# a tone bin of a tone chart, and a word of a word cloud -
+const _GDELT_TONECHART_COLUMNS = ["bin" => Int64, "count" => Int64, "toparts" => Any];
+const _GDELT_WORDCLOUD_COLUMNS = ["label" => String, "count" => Float64];
 
 """
     _json_body(model::Type, body::String) -> Dict{String,Any}
@@ -55,14 +78,162 @@ function _json_body(model::Type, body::String)::Dict{String,Any}
 end
 
 """
-    _text_value(entry::AbstractDict, key::String) -> String
+    _json_datetime(text::AbstractString) -> Union{Nothing,DateTime}
 
-The value that `entry` holds under `key`, as text, or `""` when `entry` does
-not have the key.
+The time that `text` names, in UTC, or `nothing` when `text` is in neither of
+the two forms that the query APIs write: `20261212T013000Z` and
+`2024-09-05T16:28:06Z`.
 """
-function _text_value(entry::AbstractDict, key::String)::String
+function _json_datetime(text::AbstractString)::Union{Nothing,DateTime}
 
-    return string(get(entry, key, ""));
+    time = tryparse(DateTime, text, _GDELT_JSON_TIME_FORMAT);
+    if (isnothing(time) == true)
+        time = tryparse(DateTime, text, _GDELT_JSON_CLIP_TIME_FORMAT);
+    end
+
+    return time;
+end
+
+"""
+    _typed_field(entry::AbstractDict, key::String, kind::Type)
+
+The value that `entry` holds under `key`, as a `kind`, where `kind` is the type
+of a column: `String`, `Int64`, `Float64`, `DateTime`, or `Any`.
+
+A `String` column takes `""` for a key that `entry` does not have, because
+GDELT leaves out some text fields, e.g. the image of an article. A number or a
+time that is missing, or that cannot be read, means that GDELT changed the form
+of its answer, so the function throws.
+
+### Throws
+- `GdeltError`: when `entry` has no number or time under `key`, or holds a value there that is not a `kind`.
+"""
+function _typed_field(entry::AbstractDict, key::String, kind::Type)
+
+    value = get(entry, key, nothing);
+
+    # the value as the JSON parser read it -
+    if (kind === Any)
+        return value;
+    end
+
+    if (kind === String)
+        if (isnothing(value) == true)
+            return "";
+        end
+        return string(value);
+    end
+
+    if (kind === DateTime && isa(value, AbstractString) == true)
+        time = _json_datetime(value);
+        if (isnothing(time) == false)
+            return time;
+        end
+    end
+
+    # a whole number, which GDELT may write as 3 or as 3.0 -
+    if (kind === Int64 && isa(value, Real) == true && isinteger(value) == true)
+        return Int64(value);
+    end
+
+    if (kind === Float64 && isa(value, Real) == true)
+        return Float64(value);
+    end
+
+    throw(GdeltError(200, "", "GDELT's answer holds an entry whose $(key) is $(repr(value)), " *
+        "which is not a $(kind). GDELT may have changed the form of this answer."));
+end
+
+"""
+    _entries_table(entries::AbstractVector, columns::Vector{<:Pair}) -> DataFrame
+
+A table with one row per entry of `entries`, where an entry is one JSON object
+of a GDELT answer. Each of `columns` is the key of an entry, which becomes the
+name of a column, and the type of that column. No entries give a table with no
+rows and the same columns.
+
+### Throws
+- `GdeltError`: when an entry is not a JSON object, or holds a value that is not of the type of its column.
+"""
+function _entries_table(entries::AbstractVector, columns::Vector{<:Pair})::DataFrame
+
+    # the empty columns, each of its type -
+    table = DataFrame();
+    for (name, kind) ∈ columns
+        table[!, name] = kind[];
+    end
+
+    # one row per entry -
+    for entry ∈ entries
+
+        if (isa(entry, AbstractDict) == false)
+            throw(GdeltError(200, "", "GDELT's answer holds the entry $(repr(entry)), which is " *
+                "not a JSON object. GDELT may have changed the form of this answer."));
+        end
+
+        row = Any[];
+        for (name, kind) ∈ columns
+            push!(row, _typed_field(entry, name, kind));
+        end
+        push!(table, row);
+    end
+
+    return table;
+end
+
+"""
+    _json_list(payload::AbstractDict, key::String) -> Vector
+
+The list that the answer `payload` holds under `key`, or an empty list when
+`payload` does not have the key, which is how GDELT answers a query that
+nothing matches.
+
+### Throws
+- `GdeltError`: when the value under `key` is not a list.
+"""
+function _json_list(payload::AbstractDict, key::String)::Vector
+
+    entries = get(payload, key, Any[]);
+    if (isa(entries, Vector) == false)
+        throw(GdeltError(200, "", "GDELT's answer holds $(repr(entries)) under $(key), which is " *
+            "not a list. GDELT may have changed the form of this answer."));
+    end
+
+    return entries;
+end
+
+"""
+    _timeline_table(body::String, model::Type, columns::Vector{<:Pair}) -> DataFrame
+
+The table of a timeline answer, `{"query_details": {...}, "timeline": [{"series": ..., "data": [...]}]}`,
+with one row per series and time step. The `columns` are `series`, then the
+keys of a time step. Each text value of `query_details`, e.g. `title` and
+`date_resolution`, is stored in the metadata of the table under its key.
+"""
+function _timeline_table(body::String, model::Type, columns::Vector{<:Pair})::DataFrame
+
+    payload = _json_body(model, body);
+
+    # put the name of its series into each time step, so a time step is a row -
+    steps = Dict{String,Any}[];
+    for series ∈ _json_list(payload, "timeline")
+        for step ∈ _json_list(series, "data")
+            row = Dict{String,Any}(step);
+            row["series"] = get(series, "series", "");
+            push!(steps, row);
+        end
+    end
+    table = _entries_table(steps, columns);
+
+    # what GDELT says about the query: its title and its time step -
+    details = get(payload, "query_details", Dict{String,Any}());
+    for (key, value) ∈ details
+        if (isa(value, AbstractString) == true)
+            metadata!(table, key, String(value); style = :note);
+        end
+    end
+
+    return table;
 end
 
 """
@@ -104,27 +275,161 @@ Turn a list of articles from the DOC 2.0 API into a table with one row per artic
 function process_articles_response_dataframe(model::Type, body::String)::DataFrame
 
     payload = _json_body(model, body);
-    articles = get(payload, "articles", Any[]);
 
-    # the columns, in the order of GDELT's JSON -
-    table = DataFrame(url = String[], url_mobile = String[], title = String[],
-        seendate = DateTime[], socialimage = String[], domain = String[],
-        language = String[], sourcecountry = String[]);
+    return _entries_table(_json_list(payload, "articles"), _GDELT_ARTICLE_COLUMNS);
+end
 
-    for article ∈ articles
-        push!(table, (
-            url = _text_value(article, "url"),
-            url_mobile = _text_value(article, "url_mobile"),
-            title = _text_value(article, "title"),
-            seendate = DateTime(_text_value(article, "seendate"), _GDELT_JSON_TIME_FORMAT),
-            socialimage = _text_value(article, "socialimage"),
-            domain = _text_value(article, "domain"),
-            language = _text_value(article, "language"),
-            sourcecountry = _text_value(article, "sourcecountry"),
-        ));
-    end
+"""
+    process_shared_images_response_dataframe(model::Type, body::String) -> DataFrame
 
-    return table;
+Turn the answer of the `ImageCollageShare` mode of the DOC 2.0 API into a table
+with one row per image.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the key `imagecollage`.
+
+### Returns
+- `DataFrame`: one row per image, with the columns:
+    - `imageurl::String`: the address of the image that an article names for social media.
+    - `sourcearticleurl::String`: the address of that article.
+
+  The table has no rows when no article matches the query.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_shared_images_response_dataframe(model::Type, body::String)::DataFrame
+
+    payload = _json_body(model, body);
+
+    return _entries_table(_json_list(payload, "imagecollage"), _GDELT_SHARED_IMAGE_COLUMNS);
+end
+
+"""
+    process_timeline_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn a timeline of a query API into a table with one row per series and time step.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the keys `query_details` and `timeline`.
+
+### Returns
+- `DataFrame`: one row per series and time step, with the columns:
+    - `series::String`: the name of the series, e.g. `"Volume Intensity"`, a language, a country, or a television station.
+    - `date::DateTime`: the start of the time step, in UTC.
+    - `value::Float64`: the value of the series in that time step. Its unit depends on the mode: a percent of all coverage, a number of articles, an average tone, or seconds of airtime.
+
+  The metadata of the table holds what GDELT says about the query: read the
+  title with `metadata(table, "title")` and the length of a time step with
+  `metadata(table, "date_resolution")`. The table has no rows, and no metadata,
+  when nothing matches the query.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_timeline_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _timeline_table(body, model, _GDELT_TIMELINE_COLUMNS);
+end
+
+"""
+    process_timeline_raw_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `TimelineVolRaw` mode of the DOC 2.0 API into a table
+with one row per series and time step.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the keys `query_details` and `timeline`.
+
+### Returns
+- `DataFrame`: the columns `series`, `date`, and `value` of [`process_timeline_response_dataframe`](@ref), where `value` is the number of articles that match the query in the time step, and the column:
+    - `norm::Float64`: the number of all the articles that GDELT monitored in the time step.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_timeline_raw_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _timeline_table(body, model, _GDELT_TIMELINE_RAW_COLUMNS);
+end
+
+"""
+    process_timeline_info_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `TimelineVolInfo` mode of the DOC 2.0 API into a table
+with one row per series and time step.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the keys `query_details` and `timeline`.
+
+### Returns
+- `DataFrame`: the columns `series`, `date`, and `value` of [`process_timeline_response_dataframe`](@ref), and the column:
+    - `toparts::Any`: the list of the most relevant articles of the time step, as GDELT's JSON gives the list. Each article is a dictionary.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_timeline_info_response_dataframe(model::Type, body::String)::DataFrame
+
+    return _timeline_table(body, model, _GDELT_TIMELINE_INFO_COLUMNS);
+end
+
+"""
+    process_tonechart_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn the answer of the `ToneChart` mode of the DOC 2.0 API into a table with
+one row per tone bin.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the key `tonechart`.
+
+### Returns
+- `DataFrame`: one row per tone bin, with the columns:
+    - `bin::Int64`: the tone of the bin, from very negative (below `0`) to very positive (above `0`).
+    - `count::Int64`: the number of matching articles whose tone is in the bin.
+    - `toparts::Any`: the list of the top articles of the bin. Each article is a dictionary with the keys `url` and `title`.
+
+  The table has no rows when no article matches the query.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_tonechart_response_dataframe(model::Type, body::String)::DataFrame
+
+    payload = _json_body(model, body);
+
+    return _entries_table(_json_list(payload, "tonechart"), _GDELT_TONECHART_COLUMNS);
+end
+
+"""
+    process_wordcloud_response_dataframe(model::Type, body::String) -> DataFrame
+
+Turn a word cloud of a query API into a table with one row per word.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::String`: the response body, a JSON object with the key `wordcloud`.
+
+### Returns
+- `DataFrame`: one row per word or tag, with the columns:
+    - `label::String`: the word or the tag.
+    - `count::Float64`: the weight of the word, where the most frequent word has the weight `100.0`.
+
+  The table has no rows when nothing matches the query.
+
+### Throws
+- `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
+"""
+function process_wordcloud_response_dataframe(model::Type, body::String)::DataFrame
+
+    payload = _json_body(model, body);
+
+    return _entries_table(_json_list(payload, "wordcloud"), _GDELT_WORDCLOUD_COLUMNS);
 end
 
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #
@@ -134,5 +439,25 @@ end
 # DOC 2.0 -
 _default_handler(m::Type{MyGdeltDocArticleListEndpointModel}, r::String) =
     process_articles_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocImageCollageShareEndpointModel}, r::String) =
+    process_shared_images_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineVolumeEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineVolumeRawEndpointModel}, r::String) =
+    process_timeline_raw_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineVolumeInfoEndpointModel}, r::String) =
+    process_timeline_info_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineToneEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineLanguageEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocTimelineSourceCountryEndpointModel}, r::String) =
+    process_timeline_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocToneChartEndpointModel}, r::String) =
+    process_tonechart_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocWordCloudImageTagsEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltDocWordCloudImageWebTagsEndpointModel}, r::String) =
+    process_wordcloud_response_dataframe(m, r);
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT ABOVE HERE ======================== #
