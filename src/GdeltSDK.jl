@@ -33,6 +33,8 @@ module GdeltSDK
     import CodecZlib: GzipDecompressor # unpack the gzip files of GDELT
     import ZipArchives: ZipReader, zip_names, zip_readentry # unpack the zip files of GDELT
     import OrderedCollections: OrderedDict # keep the keys of a JSON-lines file in the order of the file
+    import TOML # read the settings and the filters of the recorder, and write its heartbeat
+    import SHA: sha256 # the version of the recorder's filters
 
     # load my codes -
     include("Types.jl")          # the hosts, the client, the error, and the abstract hierarchy
@@ -46,6 +48,7 @@ module GdeltSDK
     include("factory/Datasets.jl") # the build(...) and url(...) methods of the other datasets
     include("Handler.jl")        # the functions that process the responses
     include("Network.jl")        # the pacing, the HTTP call, and the api(...) and download(...) methods
+    include("Filter.jl")         # the filters of the recorder: which rows of a GKG file to keep
 
     # ---------------------------------------------------------------------
     # what do we export?
@@ -61,6 +64,9 @@ module GdeltSDK
 
     # the hosts -
     export GDELT_API_BASE_URL, GDELT_DATA_BASE_URL
+
+    # the recorder -
+    export GdeltFilters
 
     # the abstract types -
     export AbstractGdeltEndpointModel, AbstractGdeltQueryEndpointModel

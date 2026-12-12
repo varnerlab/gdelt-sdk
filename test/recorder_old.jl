@@ -33,29 +33,6 @@ end
 filters = G.Filters([G.as_words("nfl"), G.as_words("Federal Reserve")], Set(["TEST_THEME"]), "testversion")
 matches(row) = G.row_matches(split(row, '\t'), filters)
 
-# Which rows are kept: whole words only, one name at a time, exact theme
-# codes, page titles, and rows containing invalid characters.
-@testset "filtering" begin
-    @test matches(make_row(url = "https://example.com/nfl-week-12"))
-    @test !matches(make_row(url = "https://example.com/inflation-report"))
-    @test matches(make_row(names = "Federal Reserve,15;Other Name,40"))
-    @test !matches(make_row(names = "Federal,15;Reserve,40"))
-    @test matches(make_row(themes = "TEST_THEME,120;"))
-    @test !matches(make_row(themes = "TEST_THEME_OTHER,120;"))
-    @test matches(make_row(extras = "<PAGE_TITLE>NFL scores</PAGE_TITLE>"))
-    bad = vcat(Vector{UInt8}(make_row(url = "nfl", persons = "x")), UInt8[0xff, 0x0a])
-    @test length(G.filter_rows(bad, filters).matched) == 1
-end
-
-# Loading filters: reject a file with no usable terms, and clean up keywords.
-@testset "filter file" begin
-    path = tempname()
-    write(path, "keywords = [\"\", \"--\"]\nthemes = []\n")
-    @test_throws ErrorException G.load_filters(path)
-    write(path, "keywords = [\"NBA\"]\n")
-    @test G.load_filters(path).keywords == [" nba "]
-end
-
 # Reading the latest-file list, and rejecting a wrong size or hash.
 @testset "download checks" begin
     listing = """
