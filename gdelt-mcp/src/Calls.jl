@@ -8,22 +8,23 @@
 # =============================================================================
 
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
-# The table of an endpoint. The server keeps the tables of its last requests by the address of the request, so
-# the next block of a long table, and a download that follows a read, ask GDELT for nothing -
+# The table of an endpoint. The server keeps the tables of its last calls, each under the address of the request
+# and the fields of the endpoint model, so the next block of a long table, and a download that follows a read,
+# ask GDELT for nothing -
 function _table(configuration::AbstractDict, model::GdeltSDK.AbstractGdeltEndpointModel)::DataFrames.DataFrame
 
     client = _client(configuration);
-    address = GdeltSDK.url(client, model);
+    key = _table_key(client, model);
 
     # a list of files grows when GDELT publishes a file, so the server keeps a list for a shorter time -
     seconds = KEPT_TABLE_SECONDS;
     if (isa(model, GdeltSDK.AbstractGdeltFileListEndpointModel) == true)
         seconds = KEPT_LIST_SECONDS;
     end
-    table = _kept_table(configuration, address; seconds = seconds);
+    table = _kept_table(configuration, key; seconds = seconds);
     if (isnothing(table) == true)
         table = GdeltSDK.api(client, model);
-        _keep_table!(configuration, address, table);
+        _keep_table!(configuration, key, table);
     end
     return table;
 end
@@ -32,7 +33,7 @@ end
 function _read_table(configuration::AbstractDict, model::GdeltSDK.AbstractGdeltEndpointModel, key::String,
     first_row::Int64)::Dict{String,Any}
 
-    return _block(_rows(_table(configuration, model)), key, first_row);
+    return _block(_table(configuration, model), key, first_row);
 end
 
 # Run a tool that reads one endpoint. The arguments of the tool are the fields of the endpoint, and first_row,

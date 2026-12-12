@@ -20,9 +20,10 @@ function _search_themes(arguments::AbstractDict, configuration::AbstractDict)::D
 
     # the rows whose theme code holds the word -
     rows = Array{Dict{String,Any},1}();
-    for row ∈ _rows(themes)
-        if (occursin(word, uppercase(row["theme"])) == true)
-            push!(rows, row);
+    columns = names(themes);
+    for i ∈ 1:DataFrames.nrow(themes)
+        if (occursin(word, uppercase(themes[i, "theme"])) == true)
+            append!(rows, _rows(themes, i, i, columns));
         end
     end
     return _block(rows, "themes", first_row);

@@ -2053,7 +2053,7 @@ end
     build(model::Type{MyGdeltContextArticleListEndpointModel}, data::NamedTuple) -> MyGdeltContextArticleListEndpointModel
 
 Build the endpoint model for the `ArtList` mode of the GDELT Context 2.0 API from `data`, and check every value.
-This endpoint returns the sentences in news articles that match a query, one row per sentence, with the article that holds the sentence and the text around the sentence.
+This endpoint returns the news articles that hold a sentence that matches a query, one row per article, with one matching sentence of the article and the text around that sentence. GDELT returns at most one sentence per article.
 
 ### Arguments
 - `model::Type{MyGdeltContextArticleListEndpointModel}`: the type of the model to build.
@@ -2106,7 +2106,7 @@ end
     url(client::GdeltClient, model::MyGdeltContextArticleListEndpointModel) -> String
 
 Build the URL string for the `ArtList` mode of the GDELT Context 2.0 API.
-An HTTP GET call to this URL returns, as JSON, the sentences in news articles that match a query, one row per sentence, with the article that holds the sentence and the text around the sentence.
+An HTTP GET call to this URL returns, as JSON, the news articles that hold a sentence that matches a query, one row per article, with one matching sentence of the article and the text around that sentence. GDELT returns at most one sentence per article.
 
 ### Arguments
 - `client::GdeltClient`: the client, which holds the host of the query APIs.

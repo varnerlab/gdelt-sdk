@@ -14,6 +14,9 @@ const MAX_KEPT_TABLES = 8;
 const KEPT_TABLE_SECONDS = 900.0;
 const KEPT_LIST_SECONDS = 60.0;
 
+# the CSV text that download_data collects in memory before it writes the text to the file -
+const CSV_WRITE_BYTES = 1_000_000;
+
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
 # Reduce the name of a file to letters, digits, the hyphen, and the underscore. Any other character becomes an
 # underscore, so the name cannot point to another folder -
@@ -26,9 +29,26 @@ function _safe_file_name(name::String)::String
     return safe;
 end
 
-# The path of a new file in a folder: the name, the time now, and the extension, e.g., gkgfile-20261212-153000.csv.
-# The folder is made when it is absent. A path that is taken gets a number added, so a file is never overwritten -
-function _new_file_path(folder::String, name::String, extension::String)::String
+# Make a new file at a path, open for writing, or return nothing when the path is taken. The file is made in one
+# step that fails when a file or a link is already at the path, so two servers that pick the same name in the
+# same second do not write to one file, and a link at the path does not send the rows to another place -
+function _open_new_file(path::String)::Union{Nothing,IO}
+
+    flags = Base.Filesystem.JL_O_WRONLY | Base.Filesystem.JL_O_CREAT | Base.Filesystem.JL_O_EXCL;
+    try
+        return Base.Filesystem.open(path, flags, 0o644);
+    catch exception
+        if (isa(exception, Base.IOError) == true && exception.code == Base.UV_EEXIST)
+            return nothing;
+        end
+        rethrow();
+    end
+end
+
+# A new file in a folder, open for writing: its path and the file. The name of the file is the name, the time
+# now, and the extension, e.g., gkgfile-20261212-153000.csv. The folder is made when it is absent. A name that is
+# taken gets a number added, so a file is never overwritten -
+function _new_file(folder::String, name::String, extension::String)::Tuple{String,IO}
 
     # the folder itself must not be a link to another place -
     if (islink(folder) == true)
@@ -40,12 +60,14 @@ function _new_file_path(folder::String, name::String, extension::String)::String
     stamp = Dates.format(Dates.now(), "yyyymmdd-HHMMSS");
     base = "$(_safe_file_name(name))-$(stamp)";
     path = joinpath(folder, "$(base).$(extension)");
+    file = _open_new_file(path);
     counter = 1;
-    while (ispath(path) == true || islink(path) == true)
+    while (isnothing(file) == true)
         counter = counter + 1;
         path = joinpath(folder, "$(base)-$(counter).$(extension)");
+        file = _open_new_file(path);
     end
-    return path;
+    return (path, file);
 end
 
 # One value of a table as a CSV field. A missing value is an empty field. A field that holds a comma, a double
@@ -63,64 +85,80 @@ function _csv_field(value)::String
     return text;
 end
 
-# Write a table to a CSV file: one line of column names, and one line for each row -
-function _write_csv(path::String, df::DataFrames.DataFrame)::Nothing
+# Write a table to an open file as CSV: one line of column names, and one line for each row. The lines are
+# collected in memory and written about a megabyte at a time -
+function _write_csv(file::IO, df::DataFrames.DataFrame)::Nothing
 
     columns = names(df);
-    file = open(path, "w");
-    try
-        # the line of column names -
+    buffer = IOBuffer();
+
+    # the line of column names -
+    fields = Array{String,1}();
+    for column ∈ columns
+        push!(fields, _csv_field(column));
+    end
+    println(buffer, join(fields, ","));
+
+    # one line for each row -
+    for i ∈ 1:DataFrames.nrow(df)
         fields = Array{String,1}();
         for column ∈ columns
-            push!(fields, _csv_field(column));
+            push!(fields, _csv_field(df[i, column]));
         end
-        println(file, join(fields, ","));
-
-        # one line for each row -
-        for i ∈ 1:DataFrames.nrow(df)
-            fields = Array{String,1}();
-            for column ∈ columns
-                push!(fields, _csv_field(df[i, column]));
-            end
-            println(file, join(fields, ","));
+        println(buffer, join(fields, ","));
+        if (position(buffer) >= CSV_WRITE_BYTES)
+            write(file, take!(buffer));
         end
-    finally
-        close(file);
     end
+    write(file, take!(buffer));
     return nothing;
 end
 
-# The table that the server keeps for the address of a request, or nothing when the server keeps no table for
-# the address, or keeps one that is older than seconds -
-function _kept_table(configuration::AbstractDict, address::String;
+# What the server keeps a table under: the address of the request, the type of the endpoint model, and the value
+# of each field of the model. The address alone is not enough: the SDK applies some fields after the request,
+# e.g., the start and the stop of a file list, so two calls with one address can have two tables -
+function _table_key(client::GdeltSDK.GdeltClient, model::GdeltSDK.AbstractGdeltEndpointModel)::String
+
+    parts = Array{String,1}();
+    for name ∈ fieldnames(typeof(model))
+        push!(parts, "$(name)=$(repr(getfield(model, name)))");
+    end
+    return "$(GdeltSDK.url(client, model)) $(nameof(typeof(model)))($(join(parts, ", ")))";
+end
+
+# The table that the server keeps under a key, or nothing when the server keeps no table under the key, or keeps
+# one that was made more than seconds ago. A table that is read moves to the end of the list, so that it is the
+# last of the kept tables to go. The table keeps the time it was made -
+function _kept_table(configuration::AbstractDict, key::String;
     seconds::Float64 = KEPT_TABLE_SECONDS)::Union{Nothing,DataFrames.DataFrame}
 
     tables = configuration["tables"];
     for i ∈ eachindex(tables)
-        (kept_address, kept_time, table) = tables[i];
-        if (kept_address == address)
+        (kept_key, kept_time, table) = tables[i];
+        if (kept_key == key)
+            deleteat!(tables, i);
             if (time() - kept_time > seconds)
-                deleteat!(tables, i);
                 return nothing;
             end
+            push!(tables, (kept_key, kept_time, table));
             return table;
         end
     end
     return nothing;
 end
 
-# Keep the table of the request to an address. The newest table is the last of the list, and the oldest table
-# goes when the list holds more than MAX_KEPT_TABLES tables -
-function _keep_table!(configuration::AbstractDict, address::String, table::DataFrames.DataFrame)::Nothing
+# Keep a table under a key. The table goes to the end of the list, and the first table of the list goes when the
+# list holds more than MAX_KEPT_TABLES tables -
+function _keep_table!(configuration::AbstractDict, key::String, table::DataFrames.DataFrame)::Nothing
 
     tables = configuration["tables"];
     for i ∈ eachindex(tables)
-        if (tables[i][1] == address)
+        if (tables[i][1] == key)
             deleteat!(tables, i);
             break;
         end
     end
-    push!(tables, (address, time(), table));
+    push!(tables, (key, time(), table));
     while (length(tables) > MAX_KEPT_TABLES)
         popfirst!(tables);
     end

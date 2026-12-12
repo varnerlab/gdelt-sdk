@@ -102,7 +102,8 @@ function gdelt_stand_in(request::HTTP.Request)::HTTP.Response
     # the files and the lookup table: the end of the path names the file -
     files = [("/gdeltv2/lastupdate.txt", "lastupdate.txt"), (".export.CSV.zip", "v2_events.zip"),
         (".mentions.CSV.zip", "v2_mentions.zip"), (".gkg.csv.zip", "v2_gkg.zip"),
-        ("/api/v2/guides/LOOKUP-GKGTHEMES.TXT", "lookup_gkgthemes.txt")];
+        ("/api/v2/guides/LOOKUP-GKGTHEMES.TXT", "lookup_gkgthemes.txt"),
+        ("/gdeltv2/masterfilelist.txt", "masterfilelist.txt")];
     for (ending, name) ∈ files
         if (endswith(target, ending) == true)
             return HTTP.Response(200, fixture(name));
@@ -867,5 +868,127 @@ end
 
         # Git ignores the downloaded files -
         @test ("gdelt-mcp/downloads/" in readlines(joinpath(root, ".gitignore"))) == true
+    end
+
+    # ----------------------------------------------------------------- the fixes of the final review
+    @testset "two calls that differ in an argument the SDK applies after the request get their own tables" begin
+        (stand_in, server, asked) = mcp_gdelt();
+        try
+            # the SDK reads the whole master file list, and keeps the files of the window: the address of the
+            # request is the same for every window -
+            early = Dict{String,Any}("endpoint" => "MasterFileList", "arguments" => Dict{String,Any}("stop" => "2015-02-19"));
+            late = Dict{String,Any}("endpoint" => "MasterFileList", "arguments" => Dict{String,Any}("start" => "2016-01-01"));
+            (failed, first_result) = mcp_call(server, "read_endpoint", early);
+            @test failed == false
+            (failed, second_result) = mcp_call(server, "read_endpoint", late);
+            @test failed == false
+            @test first_result["total_rows"] > 0
+            @test first_result["rows"] != second_result["rows"]
+            for row ∈ second_result["rows"]
+                @test row["time"] >= "2016-01-01"
+            end
+
+            # the same call again reads the table that the server keeps -
+            requests = length(asked);
+            (failed, again) = mcp_call(server, "read_endpoint", early);
+            @test again["rows"] == first_result["rows"]
+            @test length(asked) == requests
+        finally
+            close(stand_in);
+        end
+    end
+
+    @testset "a table that was just read is not the next table to go" begin
+        configuration = GdeltMCP.server_configuration(test_client(nowhere); downloads = mktempdir());
+        for i ∈ 1:8
+            GdeltMCP._keep_table!(configuration, "address $(i)", DataFrames.DataFrame(number = [i]));
+        end
+        @test GdeltMCP._kept_table(configuration, "address 1").number == [1]
+        GdeltMCP._keep_table!(configuration, "address 9", DataFrames.DataFrame(number = [9]));
+        @test isnothing(GdeltMCP._kept_table(configuration, "address 1")) == false
+        @test isnothing(GdeltMCP._kept_table(configuration, "address 2")) == true
+
+        # a table that is read is still dropped 900 seconds after it was made -
+        (address, kept_time, table) = configuration["tables"][end];
+        @test address == "address 1"
+        configuration["tables"][end] = (address, kept_time - 901.0, table);
+        @test isnothing(GdeltMCP._kept_table(configuration, "address 1")) == true
+    end
+
+    @testset "the next block of a file that was read without a stamp names the stamp" begin
+        (stand_in, server, asked) = mcp_gdelt();
+        try
+            (failed, result) = mcp_call(server, "get_gkg");
+            @test failed == false
+            @test result["truncated"] == true
+            @test result["stamp"] == "20261212144500"
+            @test occursin("stamp = \"20261212144500\"", result["advice"]) == true
+            @test occursin("first_row = $(result["next_first_row"])", result["advice"]) == true
+            @test occursin("GkgFile", result["advice"]) == true
+        finally
+            close(stand_in);
+        end
+    end
+
+    @testset "a new file is made only where no file and no link is" begin
+        folder = mktempdir();
+        outside = joinpath(mktempdir(), "target.csv");
+
+        # a free path: the file is made, and holds what is written to it -
+        path = joinpath(folder, "a.csv");
+        file = GdeltMCP._open_new_file(path);
+        @test isnothing(file) == false
+        write(file, "x");
+        close(file);
+        @test read(path, String) == "x"
+
+        # a path that a file has: nothing is opened, and the file keeps its text -
+        @test isnothing(GdeltMCP._open_new_file(path)) == true
+        @test read(path, String) == "x"
+
+        # a path that a link has: nothing is opened, and nothing is written where the link points -
+        link = joinpath(folder, "b.csv");
+        symlink(outside, link);
+        @test isnothing(GdeltMCP._open_new_file(link)) == true
+        @test ispath(outside) == false
+    end
+
+    @testset "download_data returns a short look at a table whose values are lists" begin
+        long_list = [Dict{String,Any}("name" => "entity $(i)", "text" => repeat("x", 500)) for i ∈ 1:400];
+        rows = [Dict{String,Any}("entities" => long_list, "url" => "https://example.com", "score" => 0.5,
+            "empty" => nothing, "tags" => ["a", "b"])];
+        short = GdeltMCP._short_rows(rows);
+        @test length(JSON.json(short)) < 1000
+        @test isa(short[1]["entities"], String) == true
+        @test startswith(short[1]["entities"], "[{") == true
+        @test endswith(short[1]["entities"], "…") == true
+        @test length(short[1]["entities"]) == 201
+        @test short[1]["url"] == "https://example.com"
+        @test short[1]["score"] == 0.5
+        @test isnothing(short[1]["empty"]) == true
+        @test short[1]["tags"] == ["a", "b"]
+    end
+
+    @testset "one block of a long table does not turn every row of the table into a dictionary" begin
+        table = DataFrames.DataFrame(number = collect(1:40000));
+        block = GdeltMCP._block(table, "rows", 39990);
+        @test block["count"] == 11
+        @test block["total_rows"] == 40000
+        @test block["rows"][1]["number"] == 39990
+        @test block["truncated"] == false
+        block = GdeltMCP._block(table, "rows", 301);
+        @test [row["number"] for row ∈ block["rows"]] == collect(301:600)
+        @test block["next_first_row"] == 601
+        @test occursin("rows 301 to 600 of 40000", block["advice"]) == true
+        @test_throws ArgumentError GdeltMCP._block(table, "rows", 40001)
+        @test GdeltMCP._block(DataFrames.DataFrame(number = Int64[]), "rows", 1)["count"] == 0
+
+        # the named columns only, in a block of a table with two columns -
+        wide = DataFrames.DataFrame(a = [1, 2], b = ["x", "y"]);
+        @test GdeltMCP._block(wide, "rows", 2; columns = ["b"])["rows"] == [Dict{String,Any}("b" => "y")]
+
+        # the first call compiles the method, and the second call is measured -
+        allocated = @allocated GdeltMCP._block(table, "rows", 1);
+        @test allocated < 2_000_000
     end
 end

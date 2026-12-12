@@ -32,7 +32,7 @@ function _get_tone_chart(arguments::AbstractDict, configuration::AbstractDict)::
     return _endpoint_read(arguments, configuration, "DocToneChart", "bins");
 end
 
-# search_sentences: the sentences of news articles that match a query -
+# search_sentences: the articles with a sentence that matches a query, one matching sentence per article -
 function _search_sentences(arguments::AbstractDict, configuration::AbstractDict)::Dict{String,Any}
 
     return _endpoint_read(arguments, configuration, "ContextArticleList", "sentences");
@@ -62,9 +62,10 @@ function _add_news_tools!(tools::Array{MyMCPToolModel,1}, endpoints::AbstractDic
         "DocToneChart", _get_tone_chart));
 
     push!(tools, _endpoint_tool(endpoints, "search_sentences",
-        "Search the sentences of the news articles of the last 72 hours. Returns one row per sentence that matches " *
-        "the query, with the text around the sentence and the article that holds it. The words of the query must " *
-        "appear together in one sentence. In search_articles they can appear anywhere in the article.",
+        "Search the sentences of the news articles of the last 72 hours. Returns one row per article that holds a " *
+        "matching sentence, with one matching sentence of the article and the text around that sentence. GDELT " *
+        "returns at most one sentence per article. The words of the query must appear together in one sentence. " *
+        "In search_articles they can appear anywhere in the article.",
         "ContextArticleList", _search_sentences));
 
     return nothing;

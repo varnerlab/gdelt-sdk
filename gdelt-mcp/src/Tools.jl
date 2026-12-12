@@ -155,12 +155,12 @@ function _json_value(value)
     return string(value); # a time, a symbol, or anything else, as text
 end
 
-# The rows of a table from the GDELT SDK: one dictionary for each row, keyed by the column names -
-function _rows(df::DataFrames.DataFrame)::Array{Dict{String,Any},1}
+# The rows first to last of a table from the GDELT SDK: one dictionary for each row, keyed by the names of the
+# columns that are asked for -
+function _rows(df::DataFrames.DataFrame, first::Int64, last::Int64, columns::Array{String,1})::Array{Dict{String,Any},1}
 
     rows = Array{Dict{String,Any},1}();
-    columns = names(df); # the column names, as text
-    for i ∈ 1:DataFrames.nrow(df)
+    for i ∈ first:last
         row = Dict{String,Any}();
         for column ∈ columns
             row[column] = _json_value(df[i, column]);
@@ -170,28 +170,34 @@ function _rows(df::DataFrames.DataFrame)::Array{Dict{String,Any},1}
     return rows;
 end
 
+# Every row of a table from the GDELT SDK, with every column -
+function _rows(df::DataFrames.DataFrame)::Array{Dict{String,Any},1}
+    return _rows(df, 1, DataFrames.nrow(df), names(df));
+end
+
 # One block of a list of rows. The block starts at the row first_row, and it ends at the last row, after
 # MAX_ROWS rows, or before the row that would take the JSON text of the block past MAX_RESULT_CHARACTERS,
 # whichever comes first. A block of a list that has rows always holds at least one row. When rows remain, the
-# result says where the next block starts -
-function _block(rows::Array{Dict{String,Any},1}, key::String, first_row::Int64)::Dict{String,Any}
+# result says where the next block starts. The rows can be a part of a longer list: total is the number of rows
+# of the whole list, and offset is the number of rows of the whole list before the first row that is given -
+function _block(rows::Array{Dict{String,Any},1}, key::String, first_row::Int64; total::Int64 = length(rows),
+    offset::Int64 = 0)::Dict{String,Any}
 
     # the block must start inside the list -
-    total = length(rows);
     if (total > 0 && first_row > total)
         throw(ArgumentError("first_row is $(first_row), and the result has $(total) rows"));
     end
 
-    # add rows until one of the three limits -
+    # add rows until one of the three limits. The row i of the whole list is the row i - offset that is given -
     block = Array{Dict{String,Any},1}();
     characters = 0;
     i = first_row;
-    while (i <= total && length(block) < MAX_ROWS)
-        row_characters = length(JSON.json(rows[i]));
+    while (i <= total && i - offset <= length(rows) && length(block) < MAX_ROWS)
+        row_characters = length(JSON.json(rows[i-offset]));
         if (isempty(block) == false && characters + row_characters > MAX_RESULT_CHARACTERS)
             break;
         end
-        push!(block, rows[i]);
+        push!(block, rows[i-offset]);
         characters = characters + row_characters;
         i = i + 1;
     end
@@ -213,6 +219,20 @@ function _block(rows::Array{Dict{String,Any},1}, key::String, first_row::Int64):
             "tool again with the same arguments and first_row = $(i). To save every row to a CSV file, use download_data.";
     end
     return result;
+end
+
+# One block of a table from the GDELT SDK, with the columns that are asked for. A block holds at most MAX_ROWS
+# rows, so only the rows from first_row to first_row + MAX_ROWS - 1 become dictionaries, however long the table is -
+function _block(table::DataFrames.DataFrame, key::String, first_row::Int64;
+    columns::Array{String,1} = names(table))::Dict{String,Any}
+
+    total = DataFrames.nrow(table);
+    if (total > 0 && first_row > total)
+        throw(ArgumentError("first_row is $(first_row), and the result has $(total) rows"));
+    end
+    last_row = min(total, first_row + MAX_ROWS - 1);
+    rows = _rows(table, first_row, last_row, columns);
+    return _block(rows, key, first_row; total = total, offset = first_row - 1);
 end
 
 # Read the first_row argument of a call: the row where the block starts. The default is the first row -

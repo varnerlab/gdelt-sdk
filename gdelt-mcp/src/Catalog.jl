@@ -12,7 +12,7 @@ Tools for GDELT, the Global Database of Events, Language, and Tone, which monito
 news of the world. The server reads GDELT. It changes nothing, and it needs no account.
 News: search_articles lists the articles that match a query, get_coverage_timeline and get_tone_timeline follow a
 query over time, get_tone_chart shows the spread of its tone, and search_sentences searches the sentences of the
-articles of the last 72 hours.
+articles of the last 72 hours and returns at most one sentence per article.
 A query is keywords, "a quoted phrase", or (a OR b), with operators such as sourcecountry:US, sourcelang:spanish,
 domain:reuters.com, theme:ECON_INFLATION, and tone<-5. A minus sign before a word excludes the articles that
 hold the word: inflation -china.
@@ -20,7 +20,7 @@ A time window is a timespan, e.g., 1d, 2w, or 3months, or a startdatetime and an
 yyyymmddHHMMSS in UTC.
 Television: search_television searches the closed captions of television news. Name a station in its query,
 e.g., inflation station:CNN. list_television_stations lists the stations. On 2026-12-12 the newest broadcast that
-search_television reached was of 2024-10-10, so set a startdatetime and an enddatetime before that day.
+search_television reached was of 2024-10-10, so set a startdatetime and an enddatetime on or before that day.
 Files: every 15 minutes GDELT publishes the events, the mentions of the events, and the Global Knowledge Graph (GKG)
 records of the news of that quarter hour. get_latest_files lists the newest three files, and get_events,
 get_mentions, and get_gkg read the rows of one file. search_themes finds the theme codes of the GKG.

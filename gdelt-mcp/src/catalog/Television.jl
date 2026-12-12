@@ -28,7 +28,7 @@ function _add_television_tools!(tools::Array{MyMCPToolModel,1}, endpoints::Abstr
         "one row per 15-second clip that matches the query: the station, the show, the time, the words that were " *
         "said, and a link to the clip. Name a station in the query, e.g., \"inflation station:CNN\". The " *
         "list_television_stations tool lists the stations. On 2026-12-12 the newest broadcast that this search " *
-        "reached was of 2024-10-10, so set a startdatetime and an enddatetime before that day.",
+        "reached was of 2024-10-10, so set a startdatetime and an enddatetime on or before that day.",
         "TelevisionClipGallery", _search_television));
 
     push!(tools, _endpoint_tool(endpoints, "list_television_stations",

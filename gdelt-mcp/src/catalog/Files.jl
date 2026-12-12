@@ -73,8 +73,17 @@ function _file_read(arguments::AbstractDict, configuration::AbstractDict, endpoi
     table_columns = names(table);
     columns = _columns_argument(arguments, table_columns);
 
-    result = _block(_rows(table[:, columns]), key, first_row);
+    result = _block(table, key, first_row; columns = columns);
     result["stamp"] = stamp;
+
+    # the next block names the stamp: a call without a stamp reads the newest file, and GDELT publishes a newer
+    # file every 15 minutes -
+    if (result["truncated"] == true)
+        result["advice"] = "This block holds rows $(first_row) to $(result["next_first_row"] - 1) of " *
+            "$(result["total_rows"]) of the file $(stamp). For the next block, call the tool again with " *
+            "stamp = \"$(stamp)\", the same translated and columns, and first_row = $(result["next_first_row"]). " *
+            "To save every row to a CSV file, use download_data with the endpoint $(endpoint) and the same stamp.";
+    end
     result["columns"] = table_columns;
     return result;
 end

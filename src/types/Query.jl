@@ -428,7 +428,7 @@ end
     mutable struct MyGdeltContextArticleListEndpointModel <: AbstractGdeltContextEndpointModel
 
 Endpoint model for the `ArtList` mode of the GDELT Context 2.0 API, `GET /api/v2/context/context`.
-This endpoint returns the sentences in news articles that match a query, one row per sentence, with the article that holds the sentence and the text around the sentence. A query of the DOC 2.0 API matches an article when the words of the query appear anywhere in the article. A query of the Context 2.0 API matches a sentence when the words of the query appear together in the sentence. The Context 2.0 API searches the articles of the last 72 hours.
+This endpoint returns the news articles that hold a sentence that matches a query, one row per article, with one matching sentence of the article and the text around that sentence. GDELT returns at most one sentence per article. A query of the DOC 2.0 API matches an article when the words of the query appear anywhere in the article. A query of the Context 2.0 API matches a sentence when the words of the query appear together in the sentence. The Context 2.0 API searches the articles of the last 72 hours.
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"inflation domain:reuters.com"`, or `"(inflation OR prices)"`. The query takes keywords, quoted phrases, `OR` inside parentheses, a minus sign that excludes a term, and the operators `domain:`, `domainis:`, `near<n>:`, and `repeat<n>:`.

@@ -22,16 +22,23 @@ function _area_names()::Array{String,1}
     return areas;
 end
 
-# The rows of a table with each long text value cut to its first DOWNLOAD_VALUE_CHARACTERS characters, followed
-# by the mark "…" -
+# The rows of a table with each long value cut to its first DOWNLOAD_VALUE_CHARACTERS characters, followed by
+# the mark "…". A value that is a list or an object is long when its JSON text is long, and the cut is made in
+# that text -
 function _short_rows(rows::Array{Dict{String,Any},1})::Array{Dict{String,Any},1}
 
     short_rows = Array{Dict{String,Any},1}();
     for row ∈ rows
         short_row = Dict{String,Any}();
         for (column, value) ∈ row
-            if (isa(value, AbstractString) == true && length(value) > DOWNLOAD_VALUE_CHARACTERS)
-                short_row[column] = first(value, DOWNLOAD_VALUE_CHARACTERS) * "…";
+            text = "";
+            if (isa(value, AbstractString) == true)
+                text = value;
+            elseif (isa(value, AbstractVector) == true || isa(value, AbstractDict) == true)
+                text = JSON.json(value);
+            end
+            if (length(text) > DOWNLOAD_VALUE_CHARACTERS)
+                short_row[column] = first(text, DOWNLOAD_VALUE_CHARACTERS) * "…";
             else
                 short_row[column] = value;
             end
@@ -114,8 +121,12 @@ function _download_data(arguments::AbstractDict, configuration::AbstractDict)::D
 
     # read the table, and save it. The name of the file cannot point out of the downloads folder -
     df = _table(configuration, model);
-    path = _new_file_path(configuration["downloads"], file_name, "csv");
-    _write_csv(path, df);
+    (path, file) = _new_file(configuration["downloads"], file_name, "csv");
+    try
+        _write_csv(file, df);
+    finally
+        close(file);
+    end
 
     # the file, and a short look at the table -
     result = Dict{String,Any}();
@@ -123,7 +134,7 @@ function _download_data(arguments::AbstractDict, configuration::AbstractDict)::D
     result["path"] = path;
     result["rows"] = DataFrames.nrow(df);
     result["columns"] = names(df);
-    result["first_rows"] = _short_rows(_rows(first(df, DOWNLOAD_FIRST_ROWS)));
+    result["first_rows"] = _short_rows(_rows(df, 1, min(DOWNLOAD_FIRST_ROWS, DataFrames.nrow(df)), names(df)));
     return result;
 end
 
