@@ -259,6 +259,56 @@ function _is_windowed_list(model::Type)::Bool
 end
 
 """
+    _is_joined_list(model::Type) -> Bool
+
+Whether an endpoint is a GDELT 1.0 file list, which GDELT keeps as two lists:
+the MD5 hashes of the files, and their sizes. The [`api`](@ref) method requests
+both lists and joins them on the name of the file.
+"""
+function _is_joined_list(model::Type)::Bool
+
+    return (model === MyGdeltV1EventsFileListEndpointModel || model === MyGdeltV1GkgFileListEndpointModel);
+end
+
+"""
+    _joined_list_body(client::GdeltClient, request_url::String) -> String
+
+The file list of a GDELT 1.0 folder, as one text with a line
+`<size> <md5> <url>` per file. The `request_url` is the address of the list of
+MD5 hashes, which ends with `md5sums`. The list of sizes is in the same folder,
+under the name `filesizes`.
+"""
+function _joined_list_body(client::GdeltClient, request_url::String)::String
+
+    # the folder of the two lists, with its last slash -
+    folder_url = request_url[1:(end - length("md5sums"))];
+
+    md5_text = String(_http_get(client, request_url));
+    size_text = String(_http_get(client, folder_url * "filesizes"));
+
+    return _joined_list_text(md5_text, size_text, folder_url);
+end
+
+"""
+    _assert_fits_in_memory(model::AbstractGdeltEndpointModel) -> Nothing
+
+Refuse the one GDELT file that is too large for a table in memory: the GDELT
+1.0 events file of all years, which is 1.1 GB.
+
+### Throws
+- `ArgumentError`: when `model` describes that file. The message says to use the `download` method.
+"""
+function _assert_fits_in_memory(model::AbstractGdeltEndpointModel)::Nothing
+
+    if (isa(model, MyGdeltV1EventsFileEndpointModel) == true && model.name == _GDELT_V1_MASTER_NAME)
+        throw(ArgumentError("the file $(_GDELT_V1_MASTER_NAME).zip is 1.1 GB, which does not fit " *
+            "a table in memory. Save the file with download(client, model, directory)."));
+    end
+
+    return nothing;
+end
+
+"""
     _line_in_window(line::AbstractString, start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime}) -> Bool
 
 Whether a line of a file list names a file whose time is `start` or later and
@@ -340,7 +390,7 @@ is sent again after a wait.
 - The value that `handler` returns: a `DataFrame` with one row per record, for the default handler.
 
 ### Throws
-- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses.
+- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses, and for the GDELT 1.0 events file of all years, which is 1.1 GB: save that file with the `download` method.
 - `GdeltError`: when the request fails, or when GDELT answers HTTP `200` with an error message in place of a result.
 
 ### Example
@@ -356,13 +406,19 @@ function api(client::GdeltClient, model::AbstractGdeltEndpointModel;
     # the address of the request, which also checks the model -
     request_url = url(client, model);
 
+    # one file is too large for a table -
+    _assert_fits_in_memory(model);
+
     # make the request. The body of a packed file stays bytes, the body of a
-    # long file list is cut to the window of the model, and any other body is text -
+    # long file list is cut to the window of the model, the two lists of a
+    # GDELT 1.0 folder are joined into one, and any other body is text -
     body = nothing;
     if (_is_binary(typeof(model)) == true)
         body = _http_get(client, request_url);
     elseif (_is_windowed_list(typeof(model)) == true)
         body = _windowed_list_body(client, model);
+    elseif (_is_joined_list(typeof(model)) == true)
+        body = _joined_list_body(client, request_url);
     else
         body = String(_http_get(client, request_url));
     end

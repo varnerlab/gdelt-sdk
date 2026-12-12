@@ -12,9 +12,12 @@
 # =============================================================================
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
 
-# the two forms of the time that starts the name of a GDELT file -
+# the forms of the time that starts the name of a GDELT file: a quarter hour or
+# a minute, a day, a month, and a year -
 const _GDELT_STAMP_FORMAT = dateformat"yyyymmddHHMMSS";
 const _GDELT_DATE_FORMAT = dateformat"yyyymmdd";
+const _GDELT_MONTH_FORMAT = dateformat"yyyymm";
+const _GDELT_YEAR_FORMAT = dateformat"yyyy";
 
 # === UNPACKING A FILE BELOW HERE ============================================ #
 """
@@ -160,6 +163,53 @@ function _parse_columns!(table::DataFrame, kinds::Dict{String,DataType})::DataFr
     return table;
 end
 
+"""
+    _field_count(text::String) -> Int
+
+The number of tab-delimited fields in the first line of `text` that is not
+blank, or `0` when `text` has no such line.
+"""
+function _field_count(text::String)::Int
+
+    for line ∈ eachsplit(text, '\n')
+        row = rstrip(line, '\r');
+        if (isempty(row) == false)
+            return count(isequal('\t'), row) + 1;
+        end
+    end
+
+    return 0;
+end
+
+"""
+    _without_header(text::String, columns::Vector{String}) -> String
+
+The rows of a tab-delimited GDELT file that starts with a header row, without
+the header row. The header row has to hold the names in `columns`, so that a
+change of GDELT's columns is an error and not a table with wrong names.
+
+### Throws
+- `GdeltError`: when the first line of `text` is not the names in `columns`, joined by tabs.
+"""
+function _without_header(text::String, columns::Vector{String})::String
+
+    # the first line, and where it ends -
+    line_end = findfirst(isequal('\n'), text);
+    header = text;
+    rest = "";
+    if (isnothing(line_end) == false)
+        header = text[1:prevind(text, line_end)];
+        rest = text[nextind(text, line_end):end];
+    end
+
+    if (rstrip(header, '\r') != join(columns, '\t'))
+        throw(GdeltError(200, "", "the file starts with the row $(repr(first(header, 200))), which is " *
+            "not the header row of this kind of file: $(join(columns, ", ")). GDELT may have changed the columns."));
+    end
+
+    return rest;
+end
+
 # === A TAB-DELIMITED TABLE ABOVE HERE ======================================= #
 
 # === A FILE LIST BELOW HERE ================================================= #
@@ -177,16 +227,25 @@ end
 """
     _file_time(name::AbstractString) -> Union{Nothing,DateTime}
 
-The time that starts the name of a GDELT file, in UTC: 14 digits,
-`yyyymmddHHMMSS`, or 8 digits, `yyyymmdd`, for a file that covers a day. The
-function returns `nothing` for a name that starts with neither.
+The start of the period that a GDELT file covers, in UTC, read from the digits
+that start the name of the file: 14 digits `yyyymmddHHMMSS`, 8 digits
+`yyyymmdd` for a file of a day, 6 digits `yyyymm` for a file of a month, or 4
+digits `yyyy` for a file of a year. A name that holds a range of years, e.g.
+`GDELT.MASTERREDUCEDV2.1979-2013.zip`, has the time of the first year. The
+function returns `nothing` for any other name.
 """
 function _file_time(name::AbstractString)::Union{Nothing,DateTime}
 
     # the digits that start the name -
     found = match(r"^[0-9]+", name);
     if (isnothing(found) == true)
-        return nothing;
+
+        # no digits at the start: a range of years, e.g. 1979-2013 -
+        range = match(r"([0-9]{4})-[0-9]{4}", name);
+        if (isnothing(range) == true)
+            return nothing;
+        end
+        return tryparse(DateTime, range.captures[1], _GDELT_YEAR_FORMAT);
     end
     digits = found.match;
 
@@ -198,6 +257,14 @@ function _file_time(name::AbstractString)::Union{Nothing,DateTime}
         return tryparse(DateTime, digits, _GDELT_DATE_FORMAT);
     end
 
+    if (length(digits) == 6)
+        return tryparse(DateTime, digits, _GDELT_MONTH_FORMAT);
+    end
+
+    if (length(digits) == 4)
+        return tryparse(DateTime, digits, _GDELT_YEAR_FORMAT);
+    end
+
     return nothing;
 end
 
@@ -207,7 +274,8 @@ end
 One line of a GDELT file list, as the named tuple
 `(time, url, name, size, md5)`, or `nothing` for a line that does not name a
 file. A line is `<size> <md5> <url>`, or `<url>` alone, and then the `size` and
-the `md5` are `missing`.
+the `md5` are `missing`. A `-` in the place of the size or of the hash also
+gives `missing`; [`_joined_list_text`](@ref) writes such lines.
 """
 function _file_list_entry(line::AbstractString)
 
@@ -217,12 +285,19 @@ function _file_list_entry(line::AbstractString)
     md5 = missing;
     address = "";
     if (length(parts) == 3)
-        size = tryparse(Int64, parts[1]);
-        if (isnothing(size) == true)
-            return nothing;
+
+        if (parts[1] != "-")
+            size = tryparse(Int64, parts[1]);
+            if (isnothing(size) == true)
+                return nothing;
+            end
         end
-        md5 = String(parts[2]);
+
+        if (parts[2] != "-")
+            md5 = String(parts[2]);
+        end
         address = String(parts[3]);
+
     elseif (length(parts) == 1)
         address = String(parts[1]);
     else
@@ -267,6 +342,60 @@ function _file_list_table(text::String)::DataFrame
     end
 
     return table;
+end
+
+"""
+    _joined_list_text(md5_text::String, size_text::String, folder_url::String) -> String
+
+Join the two lists of a GDELT 1.0 folder into one file list, in the form that
+[`_file_list_table`](@ref) reads: one line `<size> <md5> <url>` per file. A
+line of `md5_text` is `<md5> <name>`, and a line of `size_text` is
+`<size> <name>`. The address of a file is `folder_url` followed by its name.
+
+The files keep the order of `md5_text`. A file that only `size_text` names
+comes after them. A size or a hash that its list does not give is written `-`.
+A file that `md5_text` names twice, as GDELT's GKG list does for two files of
+2014-04-24, gets one line.
+"""
+function _joined_list_text(md5_text::String, size_text::String, folder_url::String)::String
+
+    # the size of each file, by its name -
+    sizes = Dict{String,String}();
+    size_names = String[];
+    for line ∈ eachsplit(size_text, '\n')
+        parts = split(line, ' '; keepempty = false);
+        if (length(parts) == 2)
+            sizes[String(parts[2])] = String(parts[1]);
+            push!(size_names, String(parts[2]));
+        end
+    end
+
+    # the files of the list of hashes, each with its size -
+    lines = String[];
+    hashed = Set{String}();
+    for line ∈ eachsplit(md5_text, '\n')
+        parts = split(line, ' '; keepempty = false);
+        if (length(parts) != 2)
+            continue;
+        end
+
+        # GDELT's lists name some files twice: keep the first line of a file -
+        name = String(parts[2]);
+        if (in(name, hashed) == true)
+            continue;
+        end
+        push!(hashed, name);
+        push!(lines, get(sizes, name, "-") * " " * String(parts[1]) * " " * folder_url * name);
+    end
+
+    # the files that only the list of sizes names -
+    for name ∈ size_names
+        if (in(name, hashed) == false)
+            push!(lines, sizes[name] * " - " * folder_url * name);
+        end
+    end
+
+    return join(lines, "\n");
 end
 
 # === A FILE LIST ABOVE HERE ================================================= #

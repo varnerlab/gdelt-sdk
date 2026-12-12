@@ -7,25 +7,6 @@ using GdeltSDK
 using DataFrames
 using Dates
 import CodecZlib
-import ZipArchives
-
-"""
-    zip_of(entries::Vector{Pair{String,String}}) -> Vector{UInt8}
-
-The bytes of a zip file that holds `entries`, each a name and its text.
-"""
-function zip_of(entries::Vector{Pair{String,String}})::Vector{UInt8}
-
-    buffer = IOBuffer();
-    writer = ZipArchives.ZipWriter(buffer);
-    for (name, text) ∈ entries
-        ZipArchives.zip_newfile(writer, name; compress = true);
-        write(writer, text);
-    end
-    close(writer);
-
-    return take!(buffer);
-end
 
 @testset "a zip with one entry, and a gzip file" begin
 

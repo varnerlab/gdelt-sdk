@@ -138,6 +138,7 @@ const BATCH = DATA_HOST * "/gdeltv2/20261212141500";
 #   :ends      the first and the last FIXTURE_LINES lines of a long file list
 #   :zip_rows  the first FIXTURE_ROWS rows of the one file in a zip, in a new zip
 #   :zip_rows_damaged  the same, followed by the two rows of `damaged_rows`
+#   :zip_header_rows   the header row and the first FIXTURE_ROWS rows of the one file in a zip
 const FILE_CAPTURES = [
 
     # GDELT 2.0: the file lists, and the three files of one batch -
@@ -147,6 +148,17 @@ const FILE_CAPTURES = [
     (name = "v2_events.zip", url = BATCH * ".export.CSV.zip", kind = :zip_rows),
     (name = "v2_mentions.zip", url = BATCH * ".mentions.CSV.zip", kind = :zip_rows),
     (name = "v2_gkg.zip", url = BATCH * ".gkg.csv.zip", kind = :zip_rows_damaged),
+
+    # GDELT 1.0: the two lists of each feed, a daily and a yearly events file,
+    # and the two GKG files of one day, which start with a header row -
+    (name = "v1_events_md5sums.txt", url = DATA_HOST * "/events/md5sums", kind = :ends),
+    (name = "v1_events_filesizes.txt", url = DATA_HOST * "/events/filesizes", kind = :ends),
+    (name = "v1_gkg_md5sums.txt", url = DATA_HOST * "/gkg/md5sums", kind = :ends),
+    (name = "v1_gkg_filesizes.txt", url = DATA_HOST * "/gkg/filesizes", kind = :ends),
+    (name = "v1_events.zip", url = DATA_HOST * "/events/20261211.export.CSV.zip", kind = :zip_rows),
+    (name = "v1_events_1979.zip", url = DATA_HOST * "/events/1979.zip", kind = :zip_rows),
+    (name = "v1_gkg.zip", url = DATA_HOST * "/gkg/20261211.gkg.csv.zip", kind = :zip_header_rows),
+    (name = "v1_gkgcounts.zip", url = DATA_HOST * "/gkg/20261211.gkgcounts.csv.zip", kind = :zip_header_rows),
 ];
 
 """
@@ -287,18 +299,18 @@ function damaged_rows(row::Vector{UInt8})::Vector{UInt8}
 end
 
 """
-    zip_rows(body::Vector{UInt8}, damaged::Bool) -> Vector{UInt8}
+    zip_rows(body::Vector{UInt8}, count::Int, damaged::Bool) -> Vector{UInt8}
 
-A zip that holds the first `FIXTURE_ROWS` rows of the one file in the zip
-`body`, under the name that the file has in `body`. When `damaged` is `true`,
-the two rows of `damaged_rows` follow the first rows.
+A zip that holds the first `count` lines of the one file in the zip `body`,
+under the name that the file has in `body`. When `damaged` is `true`, the two
+rows of `damaged_rows` follow those lines.
 """
-function zip_rows(body::Vector{UInt8}, damaged::Bool)::Vector{UInt8}
+function zip_rows(body::Vector{UInt8}, count::Int, damaged::Bool)::Vector{UInt8}
 
     # read the one file of GDELT's zip -
     reader = ZipArchives.ZipReader(body);
     entry_name = only(ZipArchives.zip_names(reader));
-    rows = first_lines(ZipArchives.zip_readentry(reader, entry_name), FIXTURE_ROWS);
+    rows = first_lines(ZipArchives.zip_readentry(reader, entry_name), count);
 
     if (damaged == true)
         rows = vcat(rows, damaged_rows(first_lines(rows, 1)));
@@ -332,9 +344,11 @@ function capture(name::String, address::String, kind::Symbol)::String
     elseif (kind == :ends)
         content = fetch_ends(name, address);
     elseif (kind == :zip_rows)
-        content = zip_rows(fetch_whole(name, address), false);
+        content = zip_rows(fetch_whole(name, address), FIXTURE_ROWS, false);
     elseif (kind == :zip_rows_damaged)
-        content = zip_rows(fetch_whole(name, address), true);
+        content = zip_rows(fetch_whole(name, address), FIXTURE_ROWS, true);
+    elseif (kind == :zip_header_rows)
+        content = zip_rows(fetch_whole(name, address), FIXTURE_ROWS + 1, false);
     else
         error("$(kind) is not a kind of fixture");
     end
@@ -399,4 +413,7 @@ function main(arguments::Vector{String})::Nothing
     return nothing;
 end
 
-main(ARGS);
+# run the captures when this file is run as a script, and not when it is included -
+if (abspath(PROGRAM_FILE) == @__FILE__)
+    main(ARGS);
+end

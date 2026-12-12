@@ -10,14 +10,23 @@ using Dates
 
 import HTTP
 
-# the fixture that answers a request whose address ends with the key -
+# the fixture that answers a request: the folder that the address starts with,
+# the text that the address ends with, and the name of the fixture -
 const FILE_FIXTURES = [
-    "lastupdate.txt" => "lastupdate.txt",
-    "lastupdate-translation.txt" => "lastupdate-translation.txt",
-    "masterfilelist.txt" => "masterfilelist.txt",
-    ".export.CSV.zip" => "v2_events.zip",
-    ".mentions.CSV.zip" => "v2_mentions.zip",
-    ".gkg.csv.zip" => "v2_gkg.zip",
+    ("/gdeltv2/", "lastupdate.txt", "lastupdate.txt"),
+    ("/gdeltv2/", "lastupdate-translation.txt", "lastupdate-translation.txt"),
+    ("/gdeltv2/", "masterfilelist.txt", "masterfilelist.txt"),
+    ("/gdeltv2/", ".export.CSV.zip", "v2_events.zip"),
+    ("/gdeltv2/", ".mentions.CSV.zip", "v2_mentions.zip"),
+    ("/gdeltv2/", ".gkg.csv.zip", "v2_gkg.zip"),
+    ("/events/", "md5sums", "v1_events_md5sums.txt"),
+    ("/events/", "filesizes", "v1_events_filesizes.txt"),
+    ("/events/", "1979.zip", "v1_events_1979.zip"),
+    ("/events/", ".export.CSV.zip", "v1_events.zip"),
+    ("/gkg/", "md5sums", "v1_gkg_md5sums.txt"),
+    ("/gkg/", "filesizes", "v1_gkg_filesizes.txt"),
+    ("/gkg/", ".gkgcounts.csv.zip", "v1_gkgcounts.zip"),
+    ("/gkg/", ".gkg.csv.zip", "v1_gkg.zip"),
 ];
 
 """
@@ -37,8 +46,8 @@ function file_server(seen::Vector{String})::Tuple{HTTP.Server,String}
             return HTTP.Response(404, "no such file");
         end
 
-        for (ending, name) ∈ FILE_FIXTURES
-            if (endswith(request.target, ending) == true)
+        for (folder, ending, name) ∈ FILE_FIXTURES
+            if (startswith(request.target, folder) == true && endswith(request.target, ending) == true)
                 return HTTP.Response(200, fixture(name));
             end
         end
@@ -268,5 +277,168 @@ end
     finally
         close(server);
         rm(directory; recursive = true, force = true);
+    end
+end
+
+@testset "GDELT 1.0: the two lists of a feed, joined on the name of the file" begin
+
+    seen = String[];
+    server, base_url = file_server(seen);
+    try
+        client = test_client(base_url);
+
+        # the events: the md5sums list and the filesizes list, as one table -
+        events_model = build(MyGdeltV1EventsFileListEndpointModel);
+        @test url(client, events_model) == base_url * "/events/md5sums"
+        files = api(client, events_model);
+        @test seen == ["/events/md5sums", "/events/filesizes"]
+        @test names(files) == ["time", "url", "name", "size", "md5"]
+        @test nrow(files) == 20
+
+        # the first lines of the fixture: the file of all years, and the file of 1979 -
+        @test files.name[1] == "GDELT.MASTERREDUCEDV2.1979-2013.zip"
+        @test files.url[1] == base_url * "/events/GDELT.MASTERREDUCEDV2.1979-2013.zip"
+        @test files.time[1] == DateTime(1979, 1, 1)
+        @test files.size[1] == 1088704384
+        @test files.md5[1] == "f6fcb7e955e35f93c9dae427c07b545d"
+        @test files.name[2] == "1979.zip"
+        @test files.time[2] == DateTime(1979, 1, 1)
+        @test files.size[2] == 14276482
+
+        # the last line of the fixture: the file of one day -
+        @test files.name[20] == "20261211.export.CSV.zip"
+        @test files.time[20] == DateTime(2026, 12, 11)
+        @test files.md5[20] == "8e3605be4066108bbd1448fafbb01f5e"
+        @test count(ismissing, files.size) == 0
+        @test count(ismissing, files.md5) == 0
+
+        # the GKG -
+        gkg_model = build(MyGdeltV1GkgFileListEndpointModel);
+        @test url(client, gkg_model) == base_url * "/gkg/md5sums"
+        gkg_files = api(client, gkg_model);
+        @test nrow(gkg_files) == 20
+        @test gkg_files.name[1] == "20130401.gkgcounts.csv.zip"
+        @test gkg_files.size[1] == 262572
+        @test gkg_files.time[1] == DateTime(2013, 4, 1)
+        @test gkg_files.url[2] == base_url * "/gkg/20130401.gkg.csv.zip"
+
+        # neither model takes a key -
+        @test_throws ArgumentError build(MyGdeltV1EventsFileListEndpointModel, (translated = true,))
+        @test_throws ArgumentError build(MyGdeltV1GkgFileListEndpointModel, (date = "20261211",))
+    finally
+        close(server);
+    end
+end
+
+@testset "GDELT 1.0: a file that one of the two lists leaves out" begin
+
+    # the second file is named twice by the list of hashes, as GDELT's GKG list does -
+    md5_text = "aaa  20130401.export.CSV.zip\nbbb  20130402.export.CSV.zip\nbbb  20130402.export.CSV.zip\n";
+    size_text = "100 20130401.export.CSV.zip\n300 20130403.export.CSV.zip\n";
+    text = GdeltSDK._joined_list_text(md5_text, size_text, "http://host/events/");
+    files = process_file_list_response_dataframe(MyGdeltV1EventsFileListEndpointModel, text);
+
+    @test files.name == ["20130401.export.CSV.zip", "20130402.export.CSV.zip", "20130403.export.CSV.zip"]
+    @test files.url[3] == "http://host/events/20130403.export.CSV.zip"
+    @test files.size[1] == 100 && files.md5[1] == "aaa"
+    @test ismissing(files.size[2]) == true && files.md5[2] == "bbb"
+    @test files.size[3] == 300 && ismissing(files.md5[3]) == true
+end
+
+@testset "GDELT 1.0: the events files" begin
+
+    seen = String[];
+    server, base_url = file_server(seen);
+    try
+        client = test_client(base_url);
+        name = MyGdeltV1EventsFileEndpointModel;
+
+        # the file of a day has 58 columns -
+        day_model = build(name, (name = "20261211",));
+        @test url(client, day_model) == base_url * "/events/20261211.export.CSV.zip"
+        day = api(client, day_model);
+        @test names(day) == GDELT_V1_EVENT_COLUMNS
+        @test length(GDELT_V1_EVENT_COLUMNS) == 58
+        @test last(GDELT_V1_EVENT_COLUMNS) == "SOURCEURL"
+        @test nrow(day) == 5
+        @test eltype(day.GoldsteinScale) == Union{Missing,Float64}
+        @test eltype(day.EventCode) == String
+
+        # the file of a year, and of a month, has the first 57: it has no SOURCEURL -
+        year_model = build(name, (name = "1979",));
+        @test url(client, year_model) == base_url * "/events/1979.zip"
+        year = api(client, year_model);
+        @test names(year) == GDELT_V1_EVENT_COLUMNS[1:57]
+        @test nrow(year) == 5
+        @test metadata(year, "malformed_rows") == 0
+        @test eltype(year.GLOBALEVENTID) == Union{Missing,Int64}
+        @test endswith(url(client, build(name, (name = "200603",))), "/events/200603.zip")
+
+        # the file of all years is 1.1 GB: download saves it, and api refuses it -
+        seen_before = length(seen);
+        master = build(name, (name = "GDELT.MASTERREDUCEDV2.1979-2013",));
+        @test endswith(url(client, master), "/events/GDELT.MASTERREDUCEDV2.1979-2013.zip")
+        failure = try
+            api(client, master);
+        catch exception
+            exception
+        end
+        @test failure isa ArgumentError
+        @test occursin("download", failure.msg)
+        @test length(seen) == seen_before                       # no request was sent
+
+        # a name is a day, a month, a year, or the name of the file of all years -
+        @test_throws ArgumentError build(name)
+        @test_throws ArgumentError build(name, (name = "2026121",))       # 7 digits
+        @test_throws ArgumentError build(name, (name = "20261332",))      # month 13
+        @test_throws ArgumentError build(name, (name = "202613",))        # month 13
+        @test_throws ArgumentError build(name, (name = "20261211.export.CSV.zip",))
+        @test_throws ArgumentError build(name, (name = "",))
+        @test_throws ArgumentError build(name, (name = "20261211", date = "20261211"))
+    finally
+        close(server);
+    end
+end
+
+@testset "GDELT 1.0: the GKG files, which start with a header row" begin
+
+    seen = String[];
+    server, base_url = file_server(seen);
+    try
+        client = test_client(base_url);
+
+        gkg_model = build(MyGdeltV1GkgFileEndpointModel, (date = "20261211",));
+        @test url(client, gkg_model) == base_url * "/gkg/20261211.gkg.csv.zip"
+        gkg = api(client, gkg_model);
+        @test names(gkg) == GDELT_V1_GKG_COLUMNS
+        @test length(GDELT_V1_GKG_COLUMNS) == 11
+        @test nrow(gkg) == 5                                     # the header row is not a row of the table
+        @test eltype(gkg.NUMARTS) == Union{Missing,Int64}
+        @test gkg.DATE[1] == 20261211
+        @test eltype(gkg.THEMES) == String
+
+        counts_model = build(MyGdeltV1GkgCountsFileEndpointModel, (date = "20261211",));
+        @test url(client, counts_model) == base_url * "/gkg/20261211.gkgcounts.csv.zip"
+        counts = api(client, counts_model);
+        @test names(counts) == GDELT_V1_GKG_COUNT_COLUMNS
+        @test length(GDELT_V1_GKG_COUNT_COLUMNS) == 15
+        @test nrow(counts) == 5
+        @test eltype(counts.GEO_LAT) == Union{Missing,Float64}
+        @test counts.COUNTTYPE[1] == "CRISISLEX_CRISISLEXREC"
+        @test counts.NUMBER[1] == 100
+
+        # a date is 8 digits that name a real day -
+        for name ∈ [MyGdeltV1GkgFileEndpointModel, MyGdeltV1GkgCountsFileEndpointModel]
+            @test_throws ArgumentError build(name)
+            @test_throws ArgumentError build(name, (date = "202612",))
+            @test_throws ArgumentError build(name, (date = "20261232",))
+            @test_throws ArgumentError build(name, (date = "20261211", translated = true))
+        end
+
+        # a file whose first row is not the header row that the package knows -
+        odd = zip_of(["20261211.gkg.csv" => "DATE\tNUMARTS\tSOMETHING\n20261211\t1\tx\n"]);
+        @test_throws GdeltError process_v1_gkg_file_response_dataframe(MyGdeltV1GkgFileEndpointModel, odd)
+    finally
+        close(server);
     end
 end

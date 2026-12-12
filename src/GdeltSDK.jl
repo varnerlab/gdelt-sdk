@@ -50,9 +50,12 @@ module GdeltSDK
     export process_wordcloud_response_dataframe
     export process_file_list_response_dataframe, process_events_file_response_dataframe
     export process_mentions_file_response_dataframe, process_gkg_file_response_dataframe
+    export process_v1_events_file_response_dataframe, process_v1_gkg_file_response_dataframe
+    export process_v1_gkg_counts_file_response_dataframe
 
     # the columns of the GDELT files, which have no header row -
     export GDELT_EVENT_COLUMNS, GDELT_MENTION_COLUMNS, GDELT_GKG_COLUMNS
+    export GDELT_V1_EVENT_COLUMNS, GDELT_V1_GKG_COLUMNS, GDELT_V1_GKG_COUNT_COLUMNS
 
     # the endpoint models -
 
@@ -77,5 +80,12 @@ module GdeltSDK
     export MyGdeltEventsFileEndpointModel
     export MyGdeltMentionsFileEndpointModel
     export MyGdeltGkgFileEndpointModel
+
+    # GDELT 1.0 file feeds -
+    export MyGdeltV1EventsFileListEndpointModel
+    export MyGdeltV1GkgFileListEndpointModel
+    export MyGdeltV1EventsFileEndpointModel
+    export MyGdeltV1GkgFileEndpointModel
+    export MyGdeltV1GkgCountsFileEndpointModel
 
 end # module GdeltSDK

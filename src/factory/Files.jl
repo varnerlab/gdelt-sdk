@@ -4,11 +4,22 @@
 # One build method, one _assert_endpoint method, and one url method for each
 # model in src/types/Files.jl. Every address is on the host of the files,
 # client.data_base_url.
+#
+# The two GDELT 1.0 file lists are the exception to "one model, one address":
+# the url method returns the address of the list of MD5 hashes, and the api
+# method also requests the list of sizes, which is beside it.
 # =============================================================================
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
 
 # the folder of the GDELT 2.0 files -
 const _GDELT_V2_PATH = "/gdeltv2";
+
+# the folders of the GDELT 1.0 files -
+const _GDELT_V1_EVENTS_PATH = "/events";
+const _GDELT_V1_GKG_PATH = "/gkg";
+
+# the GDELT 1.0 events file of all years, which is 1.1 GB -
+const _GDELT_V1_MASTER_NAME = "GDELT.MASTERREDUCEDV2.1979-2013";
 
 """
     _translation_part(translated::Bool) -> String
@@ -78,6 +89,61 @@ function _assert_endpoint(model::MyGdeltGkgFileEndpointModel)::MyGdeltGkgFileEnd
 
     # the stamp of the batch: 14 digits that name a real time -
     _assert_stamp(model.stamp, "stamp", name);
+
+    return model;
+end
+
+# GDELT 1.0, the two file lists: a model with no fields has nothing to check -
+function _assert_endpoint(model::MyGdeltV1EventsFileListEndpointModel)::MyGdeltV1EventsFileListEndpointModel
+
+    return model;
+end
+
+function _assert_endpoint(model::MyGdeltV1GkgFileListEndpointModel)::MyGdeltV1GkgFileListEndpointModel
+
+    return model;
+end
+
+# GDELT 1.0, an events file -
+function _assert_endpoint(model::MyGdeltV1EventsFileEndpointModel)::MyGdeltV1EventsFileEndpointModel
+
+    name = "MyGdeltV1EventsFileEndpointModel";
+    _assert_built(model, name);
+
+    # the file of all years has a name of its own -
+    if (model.name == _GDELT_V1_MASTER_NAME)
+        return model;
+    end
+
+    # any other file is named by its period: a day, a month, or a year -
+    if (isnothing(match(r"^([0-9]{8}|[0-9]{6}|[0-9]{4})$", model.name)) == true || isnothing(_file_time(model.name)) == true)
+        throw(ArgumentError("$(name) got name = $(repr(model.name)). A name is a day as 8 digits yyyymmdd, " *
+            "a month as 6 digits yyyymm, a year as 4 digits yyyy, or \"$(_GDELT_V1_MASTER_NAME)\"."));
+    end
+
+    return model;
+end
+
+# GDELT 1.0, a GKG file -
+function _assert_endpoint(model::MyGdeltV1GkgFileEndpointModel)::MyGdeltV1GkgFileEndpointModel
+
+    name = "MyGdeltV1GkgFileEndpointModel";
+    _assert_built(model, name);
+
+    # the day of the file: 8 digits that name a real day -
+    _assert_day(model.date, "date", name);
+
+    return model;
+end
+
+# GDELT 1.0, a GKG counts file -
+function _assert_endpoint(model::MyGdeltV1GkgCountsFileEndpointModel)::MyGdeltV1GkgCountsFileEndpointModel
+
+    name = "MyGdeltV1GkgCountsFileEndpointModel";
+    _assert_built(model, name);
+
+    # the day of the file: 8 digits that name a real day -
+    _assert_day(model.date, "date", name);
 
     return model;
 end
@@ -463,5 +529,332 @@ function url(client::GdeltClient, model::MyGdeltGkgFileEndpointModel)::String
 end
 
 # === THE GDELT 2.0 FILES ABOVE HERE ========================================= #
+
+# === THE GDELT 1.0 FILE LISTS BELOW HERE ==================================== #
+"""
+    build(model::Type{MyGdeltV1EventsFileListEndpointModel}, data::NamedTuple) -> MyGdeltV1EventsFileListEndpointModel
+
+Build the endpoint model for the list of the GDELT 1.0 events files.
+This endpoint returns every GDELT 1.0 events file, with its size and its MD5 hash.
+
+### Arguments
+- `model::Type{MyGdeltV1EventsFileListEndpointModel}`: the type of the model to build.
+- `data::NamedTuple`: the data of the request. The model takes no keys, so pass `NamedTuple()`, or call `build(MyGdeltV1EventsFileListEndpointModel)`.
+
+### Returns
+- `MyGdeltV1EventsFileListEndpointModel`: the model, ready to pass to [`api`](@ref).
+
+### Throws
+- `ArgumentError`: when `data` holds a key.
+
+### Example
+```julia
+model = build(MyGdeltV1EventsFileListEndpointModel);
+```
+"""
+function build(model::Type{MyGdeltV1EventsFileListEndpointModel}, data::NamedTuple)::MyGdeltV1EventsFileListEndpointModel
+
+    # refuse a key: this endpoint has none -
+    _assert_keys(data, model, "MyGdeltV1EventsFileListEndpointModel");
+
+    return _assert_endpoint(model());
+end
+
+"""
+    url(client::GdeltClient, model::MyGdeltV1EventsFileListEndpointModel) -> String
+
+Build the URL string for the list of the MD5 hashes of the GDELT 1.0 events files.
+An HTTP GET call to this URL returns one line `<md5> <name>` per file. The list
+of the sizes is beside it, at `/events/filesizes`; the [`api`](@ref) method
+requests both lists.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files.
+- `model::MyGdeltV1EventsFileListEndpointModel`: the endpoint model.
+
+### Returns
+- `String`: the complete URL string, `"https://data.gdeltproject.org/events/md5sums"`.
+
+### Example
+```julia
+client = GdeltClient();
+files = api(client, build(MyGdeltV1EventsFileListEndpointModel));
+```
+"""
+function url(client::GdeltClient, model::MyGdeltV1EventsFileListEndpointModel)::String
+
+    return client.data_base_url * _GDELT_V1_EVENTS_PATH * "/md5sums";
+end
+
+"""
+    build(model::Type{MyGdeltV1GkgFileListEndpointModel}, data::NamedTuple) -> MyGdeltV1GkgFileListEndpointModel
+
+Build the endpoint model for the list of the GDELT 1.0 Global Knowledge Graph (GKG) files.
+This endpoint returns every GDELT 1.0 GKG file and GKG counts file, with its size and its MD5 hash.
+
+### Arguments
+- `model::Type{MyGdeltV1GkgFileListEndpointModel}`: the type of the model to build.
+- `data::NamedTuple`: the data of the request. The model takes no keys, so pass `NamedTuple()`, or call `build(MyGdeltV1GkgFileListEndpointModel)`.
+
+### Returns
+- `MyGdeltV1GkgFileListEndpointModel`: the model, ready to pass to [`api`](@ref).
+
+### Throws
+- `ArgumentError`: when `data` holds a key.
+
+### Example
+```julia
+model = build(MyGdeltV1GkgFileListEndpointModel);
+```
+"""
+function build(model::Type{MyGdeltV1GkgFileListEndpointModel}, data::NamedTuple)::MyGdeltV1GkgFileListEndpointModel
+
+    # refuse a key: this endpoint has none -
+    _assert_keys(data, model, "MyGdeltV1GkgFileListEndpointModel");
+
+    return _assert_endpoint(model());
+end
+
+"""
+    url(client::GdeltClient, model::MyGdeltV1GkgFileListEndpointModel) -> String
+
+Build the URL string for the list of the MD5 hashes of the GDELT 1.0 GKG files.
+An HTTP GET call to this URL returns one line `<md5> <name>` per file. The list
+of the sizes is beside it, at `/gkg/filesizes`; the [`api`](@ref) method
+requests both lists.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files.
+- `model::MyGdeltV1GkgFileListEndpointModel`: the endpoint model.
+
+### Returns
+- `String`: the complete URL string, `"https://data.gdeltproject.org/gkg/md5sums"`.
+
+### Example
+```julia
+client = GdeltClient();
+files = api(client, build(MyGdeltV1GkgFileListEndpointModel));
+```
+"""
+function url(client::GdeltClient, model::MyGdeltV1GkgFileListEndpointModel)::String
+
+    return client.data_base_url * _GDELT_V1_GKG_PATH * "/md5sums";
+end
+
+# === THE GDELT 1.0 FILE LISTS ABOVE HERE ==================================== #
+
+# === THE GDELT 1.0 FILES BELOW HERE ========================================= #
+"""
+    build(model::Type{MyGdeltV1EventsFileEndpointModel}, data::NamedTuple) -> MyGdeltV1EventsFileEndpointModel
+
+Build the endpoint model for a GDELT 1.0 events file from `data`, and check every value.
+This endpoint returns the events of one day, one month, or one year.
+
+### Arguments
+- `model::Type{MyGdeltV1EventsFileEndpointModel}`: the type of the model to build.
+- `data::NamedTuple`: the data of the request, with the key:
+    - `name::String` (required): a day as 8 digits `yyyymmdd`, a month as 6 digits `yyyymm`, a year as 4 digits `yyyy`, or `"GDELT.MASTERREDUCEDV2.1979-2013"` for the file of all years.
+
+### Returns
+- `MyGdeltV1EventsFileEndpointModel`: the model, ready to pass to [`api`](@ref) or to [`download`](@ref).
+
+### Throws
+- `ArgumentError`: when `data` holds a key other than `name`, when `name` is missing, or when `name` is none of the four forms listed under Arguments.
+
+### Example
+```julia
+model = build(MyGdeltV1EventsFileEndpointModel, (name = "20261211",));
+```
+"""
+function build(model::Type{MyGdeltV1EventsFileEndpointModel}, data::NamedTuple)::MyGdeltV1EventsFileEndpointModel
+
+    name = "MyGdeltV1EventsFileEndpointModel";
+
+    # refuse a key that this endpoint does not have -
+    _assert_keys(data, model, name);
+
+    # build an empty model, and fill in its field from the data -
+    endpoint = model();
+    endpoint.name = _required_value(data, :name, String, name);
+
+    # check the values, and return the model -
+    return _assert_endpoint(endpoint);
+end
+
+"""
+    url(client::GdeltClient, model::MyGdeltV1EventsFileEndpointModel) -> String
+
+Build the URL string for a GDELT 1.0 events file.
+An HTTP GET call to this URL returns a zip that holds one tab-delimited file of events.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files.
+- `model::MyGdeltV1EventsFileEndpointModel`: the endpoint model that holds the request parameters.
+
+### Returns
+- `String`: the complete URL string: `"https://data.gdeltproject.org/events/20261211.export.CSV.zip"` for a day,
+  and `"https://data.gdeltproject.org/events/200603.zip"` or `"https://data.gdeltproject.org/events/1979.zip"`
+  for a month or a year.
+
+### Throws
+- `ArgumentError`: when the model was never built, or `model.name` is not a name that the `build` method takes.
+
+### Example
+```julia
+client = GdeltClient();
+model = build(MyGdeltV1EventsFileEndpointModel, (name = "20261211",));
+events = api(client, model);
+```
+"""
+function url(client::GdeltClient, model::MyGdeltV1EventsFileEndpointModel)::String
+
+    # check the model again: a field can be changed after the build method checked it -
+    _assert_endpoint(model);
+
+    # only the file of a day has "export.CSV" in its name -
+    if (length(model.name) == 8)
+        return client.data_base_url * _GDELT_V1_EVENTS_PATH * "/" * model.name * ".export.CSV.zip";
+    end
+
+    return client.data_base_url * _GDELT_V1_EVENTS_PATH * "/" * model.name * ".zip";
+end
+
+"""
+    build(model::Type{MyGdeltV1GkgFileEndpointModel}, data::NamedTuple) -> MyGdeltV1GkgFileEndpointModel
+
+Build the endpoint model for a GDELT 1.0 Global Knowledge Graph (GKG) file from `data`, and check every value.
+This endpoint returns the GKG of one day.
+
+### Arguments
+- `model::Type{MyGdeltV1GkgFileEndpointModel}`: the type of the model to build.
+- `data::NamedTuple`: the data of the request, with the key:
+    - `date::String` (required): the day of the file, as 8 digits `yyyymmdd`.
+
+### Returns
+- `MyGdeltV1GkgFileEndpointModel`: the model, ready to pass to [`api`](@ref) or to [`download`](@ref).
+
+### Throws
+- `ArgumentError`: when `data` holds a key other than `date`, when `date` is missing, or when `date` is not 8 digits that name a real day.
+
+### Example
+```julia
+model = build(MyGdeltV1GkgFileEndpointModel, (date = "20261211",));
+```
+"""
+function build(model::Type{MyGdeltV1GkgFileEndpointModel}, data::NamedTuple)::MyGdeltV1GkgFileEndpointModel
+
+    name = "MyGdeltV1GkgFileEndpointModel";
+
+    # refuse a key that this endpoint does not have -
+    _assert_keys(data, model, name);
+
+    # build an empty model, and fill in its field from the data -
+    endpoint = model();
+    endpoint.date = _required_value(data, :date, String, name);
+
+    # check the values, and return the model -
+    return _assert_endpoint(endpoint);
+end
+
+"""
+    url(client::GdeltClient, model::MyGdeltV1GkgFileEndpointModel) -> String
+
+Build the URL string for a GDELT 1.0 Global Knowledge Graph (GKG) file.
+An HTTP GET call to this URL returns a zip that holds one tab-delimited file, which starts with a header row.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files.
+- `model::MyGdeltV1GkgFileEndpointModel`: the endpoint model that holds the request parameters.
+
+### Returns
+- `String`: the complete URL string, e.g. `"https://data.gdeltproject.org/gkg/20261211.gkg.csv.zip"`.
+
+### Throws
+- `ArgumentError`: when the model was never built, or `model.date` is not 8 digits that name a real day.
+
+### Example
+```julia
+client = GdeltClient();
+model = build(MyGdeltV1GkgFileEndpointModel, (date = "20261211",));
+gkg = api(client, model);
+```
+"""
+function url(client::GdeltClient, model::MyGdeltV1GkgFileEndpointModel)::String
+
+    # check the model again: a field can be changed after the build method checked it -
+    _assert_endpoint(model);
+
+    return client.data_base_url * _GDELT_V1_GKG_PATH * "/" * model.date * ".gkg.csv.zip";
+end
+
+"""
+    build(model::Type{MyGdeltV1GkgCountsFileEndpointModel}, data::NamedTuple) -> MyGdeltV1GkgCountsFileEndpointModel
+
+Build the endpoint model for a GDELT 1.0 GKG counts file from `data`, and check every value.
+This endpoint returns the counts that the articles of one day report.
+
+### Arguments
+- `model::Type{MyGdeltV1GkgCountsFileEndpointModel}`: the type of the model to build.
+- `data::NamedTuple`: the data of the request, with the key:
+    - `date::String` (required): the day of the file, as 8 digits `yyyymmdd`.
+
+### Returns
+- `MyGdeltV1GkgCountsFileEndpointModel`: the model, ready to pass to [`api`](@ref) or to [`download`](@ref).
+
+### Throws
+- `ArgumentError`: when `data` holds a key other than `date`, when `date` is missing, or when `date` is not 8 digits that name a real day.
+
+### Example
+```julia
+model = build(MyGdeltV1GkgCountsFileEndpointModel, (date = "20261211",));
+```
+"""
+function build(model::Type{MyGdeltV1GkgCountsFileEndpointModel}, data::NamedTuple)::MyGdeltV1GkgCountsFileEndpointModel
+
+    name = "MyGdeltV1GkgCountsFileEndpointModel";
+
+    # refuse a key that this endpoint does not have -
+    _assert_keys(data, model, name);
+
+    # build an empty model, and fill in its field from the data -
+    endpoint = model();
+    endpoint.date = _required_value(data, :date, String, name);
+
+    # check the values, and return the model -
+    return _assert_endpoint(endpoint);
+end
+
+"""
+    url(client::GdeltClient, model::MyGdeltV1GkgCountsFileEndpointModel) -> String
+
+Build the URL string for a GDELT 1.0 GKG counts file.
+An HTTP GET call to this URL returns a zip that holds one tab-delimited file, which starts with a header row.
+
+### Arguments
+- `client::GdeltClient`: the client, which holds the host of the files.
+- `model::MyGdeltV1GkgCountsFileEndpointModel`: the endpoint model that holds the request parameters.
+
+### Returns
+- `String`: the complete URL string, e.g. `"https://data.gdeltproject.org/gkg/20261211.gkgcounts.csv.zip"`.
+
+### Throws
+- `ArgumentError`: when the model was never built, or `model.date` is not 8 digits that name a real day.
+
+### Example
+```julia
+client = GdeltClient();
+model = build(MyGdeltV1GkgCountsFileEndpointModel, (date = "20261211",));
+counts = api(client, model);
+```
+"""
+function url(client::GdeltClient, model::MyGdeltV1GkgCountsFileEndpointModel)::String
+
+    # check the model again: a field can be changed after the build method checked it -
+    _assert_endpoint(model);
+
+    return client.data_base_url * _GDELT_V1_GKG_PATH * "/" * model.date * ".gkgcounts.csv.zip";
+end
+
+# === THE GDELT 1.0 FILES ABOVE HERE ========================================= #
 
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #

@@ -16,5 +16,5 @@ include("server.jl"); # the local server of the tests, and the fixtures
     include("client.jl");   # the client and the error
     include("query.jl");       # the query APIs
     include("utility.jl");     # the functions that turn the bytes of a GDELT file into a table
-    include("files.jl");       # the file feeds: GDELT 2.0
+    include("files.jl");       # the file feeds: GDELT 2.0 and GDELT 1.0
 end

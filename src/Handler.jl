@@ -65,6 +65,14 @@ const _GDELT_MENTION_NUMBERS = Dict{String,DataType}(
 const _GDELT_GKG_NUMBERS = Dict{String,DataType}(
     "DATE" => Int64, "SourceCollectionIdentifier" => Int64);
 
+# The columns of the GDELT 1.0 GKG files that hold numbers. The 1.0 events
+# files hold numbers in the same columns as the 2.0 events files.
+const _GDELT_V1_GKG_NUMBERS = Dict{String,DataType}("DATE" => Int64, "NUMARTS" => Int64);
+
+const _GDELT_V1_GKG_COUNT_NUMBERS = Dict{String,DataType}(
+    "DATE" => Int64, "NUMARTS" => Int64, "NUMBER" => Int64, "GEO_TYPE" => Int64,
+    "GEO_LAT" => Float64, "GEO_LONG" => Float64);
+
 """
     _json_body(model::Type, body::String) -> Dict{String,Any}
 
@@ -554,6 +562,89 @@ function process_gkg_file_response_dataframe(model::Type, body::Vector{UInt8})::
     return _parse_columns!(table, _GDELT_GKG_NUMBERS);
 end
 
+"""
+    process_v1_events_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 1.0 events file into a table with one row per event.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file.
+
+### Returns
+- `DataFrame`: one row per event. The file of a day gives the 58 columns of [`GDELT_V1_EVENT_COLUMNS`](@ref). The file of a month or of a year has no `SOURCEURL`, and gives the first 57 columns. The handler tells the two apart by the number of fields in the first row. A column that holds a number is `Union{Missing,Int64}` or `Union{Missing,Float64}`, and every other column is a `String`.
+
+  A row with another number of fields than the first row is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+"""
+function process_v1_events_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+
+    # a file of a month or of a year has 57 fields in a row: no SOURCEURL -
+    columns = GDELT_V1_EVENT_COLUMNS;
+    if (_field_count(text) == length(GDELT_V1_EVENT_COLUMNS) - 1)
+        columns = GDELT_V1_EVENT_COLUMNS[1:(end - 1)];
+    end
+    table = _tabbed_table(text, columns);
+
+    return _parse_columns!(table, _GDELT_EVENT_NUMBERS);
+end
+
+"""
+    process_v1_gkg_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 1.0 Global Knowledge Graph (GKG) file into a table.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file with a header row.
+
+### Returns
+- `DataFrame`: one row per row of the file, with the 11 columns of [`GDELT_V1_GKG_COLUMNS`](@ref). The header row of the file is not a row of the table. The columns `DATE` and `NUMARTS` are `Union{Missing,Int64}`. Every other column is a `String`, and a column that holds a delimited list, e.g. `THEMES`, stays as GDELT wrote it.
+
+  A row that does not have 11 fields is left out, and `metadata(table, "malformed_rows")` gives the number of such rows.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+- `GdeltError`: when the first row of the file is not the header row of [`GDELT_V1_GKG_COLUMNS`](@ref).
+"""
+function process_v1_gkg_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+    table = _tabbed_table(_without_header(text, GDELT_V1_GKG_COLUMNS), GDELT_V1_GKG_COLUMNS);
+
+    return _parse_columns!(table, _GDELT_V1_GKG_NUMBERS);
+end
+
+"""
+    process_v1_gkg_counts_file_response_dataframe(model::Type, body::Vector{UInt8}) -> DataFrame
+
+Turn a GDELT 1.0 GKG counts file into a table with one row per count.
+
+### Arguments
+- `model::Type`: the type of the endpoint model that made the request.
+- `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file with a header row.
+
+### Returns
+- `DataFrame`: one row per count, with the 15 columns of [`GDELT_V1_GKG_COUNT_COLUMNS`](@ref). The header row of the file is not a row of the table. The columns `DATE`, `NUMARTS`, `NUMBER`, and `GEO_TYPE` are `Union{Missing,Int64}`, and the columns `GEO_LAT` and `GEO_LONG` are `Union{Missing,Float64}`. Every other column is a `String`.
+
+  A row that does not have 15 fields is left out, and `metadata(table, "malformed_rows")` gives the number of such rows.
+
+### Throws
+- `ArgumentError`: when `body` is a zip that does not hold one file.
+- `GdeltError`: when the first row of the file is not the header row of [`GDELT_V1_GKG_COUNT_COLUMNS`](@ref).
+"""
+function process_v1_gkg_counts_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
+
+    text = _valid_text(_unzip_single(body));
+    table = _tabbed_table(_without_header(text, GDELT_V1_GKG_COUNT_COLUMNS), GDELT_V1_GKG_COUNT_COLUMNS);
+
+    return _parse_columns!(table, _GDELT_V1_GKG_COUNT_NUMBERS);
+end
+
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT BELOW HERE ======================== #
@@ -594,5 +685,17 @@ _default_handler(m::Type{MyGdeltMentionsFileEndpointModel}, r::Vector{UInt8}) =
     process_mentions_file_response_dataframe(m, r);
 _default_handler(m::Type{MyGdeltGkgFileEndpointModel}, r::Vector{UInt8}) =
     process_gkg_file_response_dataframe(m, r);
+
+# GDELT 1.0 file feeds -
+_default_handler(m::Type{MyGdeltV1EventsFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltV1GkgFileListEndpointModel}, r::String) =
+    process_file_list_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltV1EventsFileEndpointModel}, r::Vector{UInt8}) =
+    process_v1_events_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltV1GkgFileEndpointModel}, r::Vector{UInt8}) =
+    process_v1_gkg_file_response_dataframe(m, r);
+_default_handler(m::Type{MyGdeltV1GkgCountsFileEndpointModel}, r::Vector{UInt8}) =
+    process_v1_gkg_counts_file_response_dataframe(m, r);
 
 # === THE DEFAULT HANDLER OF EACH ENDPOINT ABOVE HERE ======================== #

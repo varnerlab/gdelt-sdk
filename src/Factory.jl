@@ -333,6 +333,30 @@ function _assert_stamp(value::Union{Nothing,String}, field::String, name::String
 end
 
 """
+    _assert_day(value::Union{Nothing,String}, field::String, name::String)
+
+Return `value` when it is a day: 8 digits, `yyyymmdd`, that name a real day.
+
+### Throws
+- `ArgumentError`: when `value` is not 8 digits, or when the digits do not name a real day.
+"""
+function _assert_day(value::Union{Nothing,String}, field::String, name::String)
+
+    if (isnothing(value) == true)
+        return value;
+    end
+
+    # 8 digits, which also have to name a real day: 20261232 is 8 digits too -
+    is_day = (isnothing(match(r"^[0-9]{8}$", value)) == false);
+    if (is_day == false || isnothing(tryparse(Date, value, dateformat"yyyymmdd")) == true)
+        throw(ArgumentError("$(name) got $(field) = $(repr(value)). A $(field) is 8 digits, " *
+            "yyyymmdd, that name a real day, e.g. \"20261211\"."));
+    end
+
+    return value;
+end
+
+"""
     _assert_window(timespan::Union{Nothing,String}, startdatetime::Union{Nothing,String},
         enddatetime::Union{Nothing,String}, name::String)
 
