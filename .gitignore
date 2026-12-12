@@ -1,3 +1,8 @@
 data/
 *.part
 .DS_Store
+/Manifest.toml
+/docs/build/
+*.jl.cov
+*.jl.*.cov
+*.jl.mem

@@ -1,4 +1,31 @@
+name = "GdeltSDK"
+uuid = "824c96d5-83a1-4401-b099-49d750cde679"
+version = "0.1.0"
+authors = ["Cornell MEng Prediction Markets Team"]
+
 [deps]
 CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
+DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 MD5 = "6ac74813-4b46-53a4-afec-0b5dc9d7885c"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 ZipArchives = "49080126-0e18-4c2a-b176-c102e4b3760c"
+
+[compat]
+CodecZlib = "0.7"
+DataFrames = "1.4"
+HTTP = "1"
+JSON = "0.21"
+MD5 = "0.2"
+ZipArchives = "2"
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]
