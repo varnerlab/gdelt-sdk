@@ -109,7 +109,14 @@ julia --project=. --startup-file=no -e 'using Pkg; Pkg.test()'
 
 ## Documentation
 
-The package manual includes a [getting started guide](./docs/src/getting_started.md) and an [index of endpoint and API references](./docs/src/index.md).
+The manual includes a getting started guide, an operating guide for the recorder, and a reference for all 80 endpoint models. [Manual contents](./docs/src/index.md) · [Getting started](./docs/src/getting_started.md)
+
+To build the searchable HTML manual from this checkout, run both commands from the repository folder. Then open `index.html` in the documentation project’s `build` directory.
+
+```bash
+julia --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+julia --project=docs docs/make.jl
+```
 
 ## Project
 
