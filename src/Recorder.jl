@@ -8,9 +8,9 @@
 # One cycle of the recorder:
 #
 #   1. Read GDELT's list of the newest files, and find the newest GKG zip.
-#   2. Work out the pending batches: every 15-minute slot after the checkpoint,
-#      up to the newest batch. Batches that were missed while the recorder was
-#      stopped are pending too, up to the catch-up limit of the settings.
+#   2. Combine the quarter-hour slots after the checkpoint with the pending
+#      batches GDELT listed between slots. Keep the newest batches allowed
+#      by the catch-up limit.
 #   3. For each pending batch, oldest first: download the zip (the newest batch
 #      is checked against the size and the hash of GDELT's list), keep the zip
 #      as a backup, save the matching rows, and move the checkpoint.
@@ -55,7 +55,7 @@ The settings of the recorder, as the recorder reads them from `config/settings.t
 ### Fields
 - `data_dir::String`: the data folder, as an absolute path. A relative `data_dir` of the settings file starts at the root folder of the recorder. The default is `data`.
 - `poll_seconds::Float64`: how long the recorder waits after a cycle that worked, in seconds, `1` or more. The default is `60`.
-- `max_catchup_batches::Int`: after a long stop, the recorder fetches at most this many missed batches, the newest ones, and writes the older batches to `state/missing_batches.txt`. The default is `672`, which is 7 days.
+- `max_catchup_batches::Int`: after a long stop, the recorder fetches at most this many missed batches, the newest ones, and writes the older batches to `state/missing_batches.txt`. The default of `672` covers seven days when all batches fall on quarter-hour slots.
 - `warn_free_gb::Float64`: the recorder logs a warning when the disk of the data folder has less free space than this, in GB. The default is `10`.
 - `stop_free_gb::Float64`: the recorder halts when the disk of the data folder has less free space than this, in GB, so that the disk does not fill up. The default is `2`.
 """
@@ -487,10 +487,9 @@ end
 Where the pending batches are: the batches after the checkpoint `last_done`, up
 to the newest batch that GDELT lists, `latest`.
 
-The pending batches are every slot of the 15-minute grid after the time of the
-checkpoint, up to the time of the newest batch, and the newest batch itself
-when its time is off the grid. GDELT names its batches on the grid; a name off
-the grid is still recorded, and never hides the slots before it.
+Count each quarter-hour slot after the checkpoint up to the latest batch.
+If the latest batch falls between slots, the caller adds it after the final
+slot. Previously listed batches between slots are counted separately.
 
 ### Returns
 - `Tuple{DateTime,Int,Bool}`: the time of the first pending slot of the grid, the number of pending slots of the grid, and whether the newest batch is pending and off the grid.
@@ -519,9 +518,8 @@ end
 """
     _slot_before(name::AbstractString) -> String
 
-The file name of the last slot of the 15-minute grid before the time of the
-batch `name`. A data folder with no checkpoint gets this name as its first
-checkpoint, which makes `name` the one pending batch.
+Return the quarter-hour filename immediately before `name`. The recorder
+uses this slot as its initial checkpoint so its first observed batch is pending.
 """
 function _slot_before(name::AbstractString)::String
     return _batch_name(floor(_batch_time(name) - Millisecond(1), Minute(15)));
@@ -530,7 +528,7 @@ end
 """
     _pending_batch_count(last_done::AbstractString, latest::AbstractString) -> Int
 
-The number of pending batches, by arithmetic. See `_pending_grid`.
+Count the quarter-hour slots and the latest batch using `_pending_grid`.
 """
 function _pending_batch_count(last_done::AbstractString, latest::AbstractString)::Int
 
@@ -545,8 +543,8 @@ end
 """
     _pending_batch_at(last_done::AbstractString, latest::AbstractString, index::Int) -> String
 
-The file name of the pending batch number `index`, counted from `1` at the
-oldest pending batch.
+Return the filename at position `index` among the quarter-hour slots and
+the latest batch, starting at `1` for the oldest.
 """
 function _pending_batch_at(last_done::AbstractString, latest::AbstractString, index::Int)::String
 
@@ -559,19 +557,42 @@ function _pending_batch_at(last_done::AbstractString, latest::AbstractString, in
 end
 
 """
-    _pending_batches(last_done::AbstractString, latest::AbstractString, limit::Int) -> Vector{String}
+    _earlier_off_grid(recorder::GdeltRecorder) -> Vector{String}
+
+Names between the checkpoint and the current listing that the quarter-hour
+schedule omits. The scheduling functions already include the latest filename.
+"""
+function _earlier_off_grid(recorder::GdeltRecorder)::Vector{String}
+
+    names = String[];
+    for name ∈ keys(recorder.expected)
+        if (recorder.last_done < name < recorder.latest_available && _off_grid(name) == true)
+            push!(names, name);
+        end
+    end
+    return names;
+end
+
+"""
+    _pending_batches(last_done, latest, limit, earlier_off_grid = String[]) -> Vector{String}
 
 The file names of the pending batches, oldest first: at most `limit` names, the
-newest ones. Only the names inside the limit are built, so a checkpoint from
-years ago costs nothing.
+newest ones. Merge the listed off-grid names with the newest `limit` scheduled
+batches. Older quarter-hour slots are counted without generating their names.
 """
-function _pending_batches(last_done::AbstractString, latest::AbstractString, limit::Int)::Vector{String}
+function _pending_batches(last_done::AbstractString, latest::AbstractString, limit::Int,
+    earlier_off_grid::Vector{String} = String[])::Vector{String}
 
     total = _pending_batch_count(last_done, latest);
 
     names = String[];
     for index ∈ max(1, total - limit + 1):total
         push!(names, _pending_batch_at(last_done, latest, index));
+    end
+    if (isempty(earlier_off_grid) == false)
+        append!(names, earlier_off_grid);
+        sort!(names);
+        deleteat!(names, 1:max(0, length(names) - limit));
     end
 
     return names;
@@ -603,7 +624,7 @@ function _heartbeat_fields(recorder::GdeltRecorder, state::String,
     # how many batches the recorder is behind GDELT -
     behind = nothing;
     if (isnothing(recorder.latest_available) == false && isnothing(recorder.last_done) == false)
-        behind = _pending_batch_count(recorder.last_done, recorder.latest_available);
+        behind = _pending_batch_count(recorder.last_done, recorder.latest_available) + length(_earlier_off_grid(recorder));
     end
 
     return Dict{String,Any}(
@@ -819,8 +840,8 @@ backup is there, and from GDELT otherwise.
 The size and the hash of GDELT's list are known for a batch that the list
 named while the batch was pending. Such a batch is checked against the list,
 also when the list has moved on to a newer batch, and also when the bytes come
-from the backup. An older batch was never in the list that this run read, so
-an older batch is checked only by the CRC of its zip.
+from the backup. A listed off-grid batch retains its size and hash across a
+restart. A batch with no inventory entry is checked by the CRC of its zip.
 
 ### Returns
 - `Tuple{Vector{UInt8},Bool,DateTime}`: the bytes of the zip, whether the bytes were checked against GDELT's list, and when the zip was downloaded, in UTC.
@@ -869,13 +890,28 @@ or was given up on, and forget what the recorder kept about the batch.
 """
 function _finish_batch!(recorder::GdeltRecorder, name::AbstractString)::Nothing
 
-    recorder.last_done = String(name);
     _save_checkpoint!(recorder.settings.data_dir, name);
+    recorder.last_done = String(name);
     recorder.last_batch_unix = time();
 
-    delete!(recorder.not_found, name);
-    delete!(recorder.problems, name);
-    delete!(recorder.expected, name);
+    # a catch-up skip can retire several pending entries at once -
+    removed_off_grid = false;
+    for known ∈ keys(recorder.expected)
+        if (known <= name)
+            removed_off_grid |= _off_grid(known);
+            delete!(recorder.expected, known);
+        end
+    end
+    for counters ∈ (recorder.not_found, recorder.problems)
+        for batch ∈ keys(counters)
+            if (batch <= name)
+                delete!(counters, batch);
+            end
+        end
+    end
+    if (removed_off_grid == true)
+        _save_off_grid!(recorder.settings.data_dir, recorder.expected);
+    end
 
     return nothing;
 end
@@ -1102,24 +1138,28 @@ function _run_cycle!(recorder::GdeltRecorder, deadline::Union{Nothing,DateTime})
     # the newest batch, and what GDELT's list says about its zip -
     listing = _latest_gkg(recorder);
     recorder.latest_available = listing.name;
-    recorder.expected[listing.name] = (listing.size, listing.md5);
-
-    # the first run of a data folder starts with the newest batch. The
-    # checkpoint is set to the slot before, so that the newest batch is a
-    # pending batch like any other: tried again after a failure, and written
-    # down as missing when the recorder gives up -
-    if (isnothing(recorder.last_done) == true)
-        before = _slot_before(listing.name);
-        _save_checkpoint!(data_dir, before);
-        recorder.last_done = before;
-        _log_line(data_dir, "INFO", "No checkpoint yet: starting with the newest batch, $(listing.name)");
+    if (isnothing(recorder.last_done) == true || listing.name > recorder.last_done)
+        entry = (listing.size, listing.md5);
+        if (get(recorder.expected, listing.name, nothing) != entry)
+            recorder.expected[listing.name] = entry;
+            if (_off_grid(listing.name) == true)
+                _save_off_grid!(data_dir, recorder.expected);
+            end
+        end
     end
 
-    total = _pending_batch_count(recorder.last_done, listing.name);
-    if (total == 0)
+    # start immediately before the first observed batch, including one retained from a prior run -
+    if (isnothing(recorder.last_done) == true)
+        first_pending = minimum(keys(recorder.expected));
+        before = _slot_before(first_pending);
+        _save_checkpoint!(data_dir, before);
+        recorder.last_done = before;
+        _log_line(data_dir, "INFO", "No checkpoint yet: starting with $(first_pending)");
+    end
 
-        # no batch is pending, so no size and no hash is needed -
-        empty!(recorder.expected);
+    earlier = _earlier_off_grid(recorder);
+    total = _pending_batch_count(recorder.last_done, listing.name) + length(earlier);
+    if (total == 0)
 
         # a checkpoint ahead of GDELT: nothing is pending until GDELT lists a later batch -
         if (_batch_time(recorder.last_done) > _batch_time(listing.name) && recorder.warned_checkpoint == false)
@@ -1131,11 +1171,19 @@ function _run_cycle!(recorder::GdeltRecorder, deadline::Union{Nothing,DateTime})
         return nothing;
     end
 
-    # after a very long stop: record the newest batches, and write the rest down as missing -
+    # include one extra name when a range is skipped, to identify its actual last batch -
+    window = min(total, limit);
+    if (total > limit)
+        window += 1;
+    end
+    todo = _pending_batches(recorder.last_done, listing.name, window, earlier);
     if (total > limit)
         skipped = total - limit;
         first_skipped = _pending_batch_at(recorder.last_done, listing.name, 1);
-        last_skipped = _pending_batch_at(recorder.last_done, listing.name, skipped);
+        if (isempty(earlier) == false)
+            first_skipped = min(first_skipped, minimum(earlier));
+        end
+        last_skipped = popfirst!(todo);
         text = "$(skipped) batches from $(first_skipped) to $(last_skipped) are too far back to catch up " *
             "(limit $(limit))";
         _log_line(data_dir, "WARN", text * ". They are missing from the saved data.");
@@ -1144,16 +1192,8 @@ function _run_cycle!(recorder::GdeltRecorder, deadline::Union{Nothing,DateTime})
         _finish_batch!(recorder, last_skipped);
     end
 
-    todo = _pending_batches(recorder.last_done, listing.name, limit);
     if (length(todo) > 1)
         _log_line(data_dir, "INFO", "Catching up: $(length(todo)) batches to fetch, up to $(last(todo))");
-    end
-
-    # keep the size and the hash of the batches that are still pending, and no others -
-    for name ∈ collect(keys(recorder.expected))
-        if (in(name, todo) == false)
-            delete!(recorder.expected, name);
-        end
     end
 
     for name ∈ todo
@@ -1273,12 +1313,11 @@ end
 """
     _start_run!(recorder::GdeltRecorder) -> Nothing
 
-Start a run: reset the progress, keep a copy of the filter file, check the
-disk, read the checkpoint, write the first lines of the log and the `starting`
-heartbeat, and start the timer and the task that keep the heartbeat fresh.
+Reset run counters, copy the filter file, and check disk space. Restore the
+checkpoint and pending off-grid entries before starting the log and heartbeat.
 
 ### Throws
-- `GdeltRecorderHalt`: when the disk is nearly full, or the checkpoint is damaged.
+- `GdeltRecorderHalt`: when the disk is nearly full or the checkpoint or pending batch file is damaged.
 """
 function _start_run!(recorder::GdeltRecorder)::Nothing
 
@@ -1316,6 +1355,7 @@ function _start_run!(recorder::GdeltRecorder)::Nothing
     _save_filters_copy!(recorder);
     _check_space(recorder; warn = false);
     recorder.last_done = _load_checkpoint(data_dir);
+    _load_off_grid!(data_dir, recorder.expected, recorder.last_done);
 
     _log_line(data_dir, "INFO", "Recorder started. filter_version=$(recorder.filters.version)");
     if (isnothing(recorder.last_done) == false)
@@ -1573,8 +1613,10 @@ end
 
 Record GDELT GKG batches until the recorder is stopped, or for `duration_seconds`.
 This call blocks. Each cycle reads GDELT's list of the newest files and records
-every batch after the checkpoint, so the batches that were missed while the
-recorder was stopped are recorded too.
+pending batches in timestamp order, up to the configured catch-up limit.
+The recorder can reconstruct quarter-hour slots from the checkpoint. For
+batches seen between those slots, it saves the filename, size, and checksum
+so a later cycle or a restart can retry the download.
 
 The method takes the lock of the data folder, and gives the lock back when the
 run ends. While the run goes on, the heartbeat is rewritten every 15 seconds.
@@ -1597,7 +1639,7 @@ A run ends in one of six ways:
 - `GdeltRecorder`: the recorder, whose fields hold the counters of the run.
 
 ### Throws
-- `GdeltRecorderHalt`: when another recorder holds the data folder (no file is written then, because the data folder belongs to that recorder, and the `retry` field of the halt is `true`), when the disk is nearly full, when the checkpoint is damaged, or when GDELT changed the format of the GKG file.
+- `GdeltRecorderHalt`: when another recorder holds the data folder (no file is written then, because the data folder belongs to that recorder, and the `retry` field of the halt is `true`), when the disk is nearly full, when the checkpoint or pending batch file is damaged, or when GDELT changed the format of the GKG file.
 - `ArgumentError`: when the recorder already runs, or `duration_seconds` is negative or not a finite number.
 
 ### Example

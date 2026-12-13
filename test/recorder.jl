@@ -691,7 +691,7 @@ end
     @test isfile(meta_file(dir, S[5])) == true
     @test isfile(meta_file(dir, S[4])) == false
     @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
-    @test occursin("starting with the newest batch", log_of(dir)) == true
+    @test occursin("No checkpoint yet: starting with $(batch_file(S[5]))", log_of(dir)) == true
     @test run.waits == [10.0]
 
     # the newest batch is checked against GDELT's list, and the time of the download is the clock's -
@@ -2493,5 +2493,103 @@ end
             wait(worker);
             close(worker);
         end
+    end
+end
+
+@testset "recorder retries listed off-grid batches in timestamp order" begin
+    first = "20261101003700";
+    second = "20261101004212";
+    next_slot = S[4];
+    for restart in (false, true)
+        dir = mktempdir();
+        fake = FakeGdelt([first, second, next_slot], first);
+        fake.status[batch_file(first)] = 404;
+        function advance_listing(cycle::Int)
+            if cycle == 1
+                fake.newest = batch_file(second);
+            elseif cycle == 2
+                fake.newest = batch_file(next_slot);
+                delete!(fake.status, batch_file(first));
+            end
+        end
+        if restart
+            run_fake(dir, fake; pauses = 2, on_pause = advance_listing);
+            run_fake(dir, fake);
+        else
+            run = run_fake(dir, fake; pauses = 3, on_pause = advance_listing);
+            @test run.beats[2]["behind_batches"] == 2
+        end
+        requests = filter(!=("lastupdate.txt"), fake.asked);
+        @test requests == batch_file.([first, first, first, second, next_slot])
+        for stamp in (first, second, next_slot)
+            @test isfile(meta_file(dir, stamp)) && TOML.parsefile(meta_file(dir, stamp))["md5_verified"]
+        end
+        @test GdeltSDK._load_checkpoint(dir) == batch_file(next_slot)
+        @test !isfile(joinpath(dir, "state", "missing_batches.txt"))
+        empty!(fake.asked);
+        run_fake(dir, fake);
+        @test fake.asked == ["lastupdate.txt"]
+    end
+end
+
+@testset "recorder counts off-grid batches against the catch-up limit" begin
+    first = "20261101003700";
+    second = "20261101004212";
+    dir = mktempdir();
+    fake = FakeGdelt([first, second, S[4], S[5]], first);
+    fake.status[batch_file(first)] = 404;
+    run_fake(dir, fake);
+    fake.newest = batch_file(second);
+    run_fake(dir, fake);
+    fake.newest = batch_file(S[5]);
+    empty!(fake.asked);
+    run = run_fake(dir, fake; catchup = 2);
+    @test fake.asked == ["lastupdate.txt", batch_file(S[4]), batch_file(S[5])]
+    @test run.beats[1]["counters"]["batches_given_up"] == 2
+    path = joinpath(dir, "state", "missing_batches.txt");
+    @test isfile(path) && occursin("2 batches from $(batch_file(first)) to $(batch_file(second))", read(path, String))
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[5])
+end
+
+@testset "recorder recovers off-grid entries across checkpoint writes" begin
+    dir = mktempdir();
+    off_grid = "20261101003700";
+    name = batch_file(off_grid);
+    fake = FakeGdelt([off_grid, S[4]], off_grid);
+    fake.status[name] = 404;
+    run_fake(dir, fake);
+
+    # Recover a listing saved just before the initial checkpoint reached disk.
+    pending = joinpath(dir, "state", "off_grid.tsv");
+    entries = read(pending, String);
+    rm(GdeltSDK._checkpoint_path(dir));
+    fake.newest = batch_file(S[4]);
+    delete!(fake.status, name);
+    original = fake.zips[name];
+    fake.zips[name] = copy(original);
+    fake.zips[name][10] ⊻= 0xff;
+    retry = run_fake(dir, fake);
+    @test retry.beats[1]["behind_batches"] == 2
+    @test occursin("MD5 hash", log_of(dir))
+    @test GdeltSDK._load_checkpoint(dir) == batch_file(S[3])
+    @test !isfile(meta_file(dir, off_grid))
+    fake.zips[name] = original;
+    run_fake(dir, fake);
+    @test TOML.parsefile(meta_file(dir, off_grid))["md5_verified"]
+    @test !isfile(pending)
+
+    # Recover a completed checkpoint whose pending file had not yet been cleaned.
+    write(pending, entries);
+    empty!(fake.asked);
+    run_fake(dir, fake);
+    @test fake.asked == ["lastupdate.txt"]
+    @test !isfile(pending)
+
+    for damaged in ("", "$name\tbad-size\tbad-hash\n")
+        write(pending, damaged);
+        empty!(fake.asked);
+        @test_throws GdeltRecorderHalt run_fake(dir, fake)
+        @test isempty(fake.asked)
+        @test GdeltSDK._load_checkpoint(dir) == batch_file(S[4])
     end
 end

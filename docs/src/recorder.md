@@ -23,10 +23,12 @@ The single-batch command leaves the continuous recorder’s checkpoint in place.
 
 1. The recorder reads the latest English file inventory and selects the GKG ZIP with a positive size and a valid MD5 hash. The recorder retries the inventory if the GKG entry is missing or its timestamp is more than two hours ahead of the computer’s clock.
 2. The checkpoint records the last batch saved, found complete, or given up. On the first run the recorder sets the checkpoint to the quarter-hour immediately before the newest batch and processes that batch. After a stop it works forward from the checkpoint, oldest first. If the checkpoint is ahead of the inventory, the recorder logs a warning and waits for GDELT to publish a later batch.
-3. For each pending batch, the recorder checks for complete output under the current filter version. Otherwise it uses a readable backup or fetches the ZIP. When this run saw a size and MD5 for the pending batch, it checks both, including on a backup. For older batches without a recorded hash, extracting the ZIP verifies the archive member’s own checksum.
+3. For each pending batch, the recorder checks for complete output under the current filter version. Otherwise it uses a readable backup or fetches the ZIP. When the recorder has the size and MD5 from the inventory, it checks both against the ZIP, including a backup. For a batch without a recorded hash, extracting the ZIP verifies the archive member’s own checksum.
 4. The recorder filters the rows, saves the backup and matching rows, writes the batch metadata, and advances the checkpoint. After a successful cycle it prunes eligible backups and waits `poll_seconds` before checking again.
 
-After a long interruption, the recorder keeps the newest `max_catchup_batches` pending batches. It writes the skipped range and reason to `state/missing_batches.txt`. With the default of 672 quarter-hour batches, the catch-up window is seven days. A batch timestamp labels the file. Use `downloaded_at_utc` for the recorder’s download time. Neither timestamp establishes when the article was published.
+If GDELT lists a batch between quarter-hour slots, the recorder saves its filename, size, and MD5 before trying the download. For example, if the 00:37 ZIP is unavailable and the inventory advances to 00:45, both batches stay pending across a restart. With room for both under the catch-up limit, the recorder retries 00:37 first.
+
+The catch-up limit counts both scheduled slots and batches listed between slots. The recorder keeps the newest `max_catchup_batches` pending batches. It writes the skipped range and reason to `state/missing_batches.txt`. The default of 672 batches covers seven days when all batches fall on quarter-hour slots. A batch timestamp labels the file. Use `downloaded_at_utc` for the recorder’s download time. Neither timestamp establishes when the article was published.
 
 ## Retries and halts
 
@@ -39,7 +41,7 @@ After consecutive failed cycles, the recorder waits 30, 60, 120, 240, then 300 s
 | HTTP 404 for a batch at least six hours old, with a newer batch in the inventory | Two consecutive attempts to fetch that batch ending in 404 mark it missing. A different batch-fetch error resets the count. An intervening inventory failure leaves the count in place. |
 | HTTP 404 for the newest batch at least six hours old, HTTP 410, a damaged or empty archive, or a size or hash mismatch | After eight counted failures for the batch, the recorder writes the reason to the missing-batches file and advances. |
 | Every nonblank row has the wrong number of columns | The recorder halts and reports a possible format change. If only some rows have the wrong width, it counts them and processes the others. |
-| Free space falls below `stop_free_gb`, or the checkpoint or configuration fails validation | The recorder halts. Read the reason in the heartbeat or the script output, correct the cause, and restart. |
+| Free space falls below `stop_free_gb`, or the configuration, checkpoint, or pending batch file fails validation | The recorder halts. Read the reason in the heartbeat or the script output, correct the cause, and restart. |
 
 The continuous script exits with status `0` on a deliberate stop, a finished timed run, or a halt requiring operator action. Another recorder holding the data folder gives status `75`. An unexpected exception gives status `1`. Control+C and an ordinary `kill` release the lock and leave a `stopped` heartbeat. After a forced kill the operating system releases the lock. The last heartbeat and PID file can remain on disk. The next recorder can reclaim the PID file of a dead process.
 
@@ -69,6 +71,7 @@ Paths in this table start at `data_dir`.
 | `matches/<version>/<stamp>.gkg.tsv.gz` | Original matching rows with all 27 fields, including tone. A batch with zero matches still produces a valid gzip file. |
 | `matches/<version>/<stamp>.meta.toml` | Source filename, batch time, download time, filter version, total, matched and malformed row counts, and `md5_verified`. A reused backup takes its download time from its modification time. |
 | `state/last_batch.txt` | Continuous recorder’s checkpoint. |
+| `state/off_grid.tsv` | Pending inventory entries for batches listed between quarter-hour slots. The recorder removes this file once all entries have been processed or logged as missing. |
 | `state/missing_batches.txt` | Batches given up or skipped, with reasons. Created when needed. |
 | `state/recorder.lock` | Permanent file used to obtain exclusive access. Its presence alone is normal, even when the recorder is stopped. |
 | `state/recorder.pid` | Identifies the owner during a run. An orderly shutdown removes this file. |

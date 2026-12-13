@@ -12,6 +12,7 @@
 #   matches/<version>/filters.toml            the filter file of that version
 #   state/last_batch.txt                      the checkpoint: the newest batch that
 #                                             is finished
+#   state/off_grid.tsv                        pending batches listed between quarter-hour slots
 #   state/missing_batches.txt                 the batches that the recorder gave up on
 #   state/heartbeat.toml                      rewritten every 15 seconds; the
 #                                             watchdog reads it (see Watchdog.jl)
@@ -632,6 +633,83 @@ Write `name` to `state/last_batch.txt` as the newest batch that is finished.
 """
 function _save_checkpoint!(data_dir::AbstractString, name::AbstractString)::Nothing
     return _write_atomic(_checkpoint_path(data_dir), name * "\n");
+end
+
+"""
+    _off_grid(name::AbstractString) -> Bool
+
+Whether a valid batch filename falls between two quarter-hour slots.
+"""
+function _off_grid(name::AbstractString)::Bool
+    stamp = _batch_time(name);
+    return stamp != floor(stamp, Minute(15));
+end
+
+"""
+    _save_off_grid!(data_dir, expected) -> Nothing
+
+Save the name, size, and MD5 of each pending batch that cannot be reconstructed
+from the quarter-hour schedule. The caller holds the data directory lock.
+"""
+function _save_off_grid!(data_dir::AbstractString, expected::Dict{String,Tuple{Int,String}})::Nothing
+
+    path = joinpath(data_dir, "state", "off_grid.tsv");
+    rows = String[];
+    for (name, (bytes, md5)) ∈ expected
+        if (_off_grid(name) == true)
+            push!(rows, "$(name)\t$(bytes)\t$(md5)\n");
+        end
+    end
+    if (isempty(rows) == true)
+        rm(path; force = true);
+    else
+        _write_atomic(path, join(sort!(rows)));
+    end
+    return nothing;
+end
+
+"""
+    _load_off_grid!(data_dir, expected, last_done) -> Nothing
+
+Restore the inventory entries needed for retries. A checkpoint can reach disk
+before its finished entries are removed, so discard entries through `last_done`.
+A damaged entry halts the recorder before it can advance past a lost batch.
+"""
+function _load_off_grid!(data_dir::AbstractString, expected::Dict{String,Tuple{Int,String}},
+    last_done::Union{Nothing,String})::Nothing
+
+    path = joinpath(data_dir, "state", "off_grid.tsv");
+    if (isfile(path) == false)
+        return nothing;
+    end
+    finished = false;
+    rows = readlines(path);
+    if (isempty(rows) == true)
+        throw(GdeltRecorderHalt("The pending batch file $(path) is empty. Restore it before restarting the recorder."));
+    end
+    for (line_number, line) ∈ enumerate(rows)
+        fields = split(line, '\t');
+        if (length(fields) == 3)
+            name, size_text, md5 = fields;
+            bytes = tryparse(Int, size_text);
+            stamp = _batch_time(name);
+            if (isnothing(stamp) == false && stamp != floor(stamp, Minute(15)) &&
+                isnothing(bytes) == false && bytes > 0 && occursin(_MD5_TEXT, md5) == true)
+                if (isnothing(last_done) == true || name > last_done)
+                    expected[String(name)] = (bytes, String(md5));
+                else
+                    finished = true;
+                end
+                continue;
+            end
+        end
+        throw(GdeltRecorderHalt("Invalid batch entry on line $(line_number) of $(path). " *
+            "Restore the pending filename, size, and MD5 before restarting the recorder."));
+    end
+    if (finished == true)
+        _save_off_grid!(data_dir, expected);
+    end
+    return nothing;
 end
 
 """
