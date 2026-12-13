@@ -333,15 +333,23 @@ end
 @testset "GDELT 1.0: a file that one of the two lists leaves out" begin
 
     # the second file is named twice by the list of hashes, as GDELT's GKG list does -
-    md5_text = "aaa  20130401.export.CSV.zip\nbbb  20130402.export.CSV.zip\nbbb  20130402.export.CSV.zip\n";
+    first_hash = repeat("a", 32);
+    second_hash = repeat("b", 32);
+    md5_text = "$first_hash  20130401.export.CSV.zip\n$second_hash  20130402.export.CSV.zip\n$second_hash  20130402.export.CSV.zip\n";
     size_text = "100 20130401.export.CSV.zip\n300 20130403.export.CSV.zip\n";
-    text = GdeltSDK._joined_list_text(md5_text, size_text, "http://host/events/");
-    files = process_file_list_response_dataframe(MyGdeltV1EventsFileListEndpointModel, text);
+    server, base = start_server() do request
+        return HTTP.Response(200, endswith(request.target, "md5sums") ? md5_text : size_text);
+    end
+    files = try
+        api(test_client(base), build(MyGdeltV1EventsFileListEndpointModel));
+    finally
+        close(server);
+    end
 
     @test files.name == ["20130401.export.CSV.zip", "20130402.export.CSV.zip", "20130403.export.CSV.zip"]
-    @test files.url[3] == "http://host/events/20130403.export.CSV.zip"
-    @test files.size[1] == 100 && files.md5[1] == "aaa"
-    @test ismissing(files.size[2]) == true && files.md5[2] == "bbb"
+    @test files.url[3] == base * "/events/20130403.export.CSV.zip"
+    @test files.size[1] == 100 && files.md5[1] == first_hash
+    @test ismissing(files.size[2]) == true && files.md5[2] == second_hash
     @test files.size[3] == 300 && ismissing(files.md5[3]) == true
 end
 

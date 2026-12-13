@@ -411,53 +411,57 @@ function _in_file_window(time::DateTime, start::Union{Nothing,DateTime}, stop::U
 end
 
 """
-    _joined_list_text(md5_text::String, size_text::String, folder_url::String) -> String
+    _v1_inventory(text::String, source_url::String; checksums::Bool) -> OrderedDict{String,String}
 
-Join the two lists of a GDELT 1.0 folder into one file list, in the form that
-[`_file_list_table`](@ref) reads: one line `<size> <md5> <url>` per file. A
-line of `md5_text` is `<md5> <name>`, and a line of `size_text` is
-`<size> <name>`. The address of a file is `folder_url` followed by its name.
-
-The files keep the order of `md5_text`. A file that only `size_text` names
-comes after them. A size or a hash that its list does not give is written `-`.
-A file that `md5_text` names twice, as GDELT's GKG list does for two files of
-2014-04-24, gets one line.
+Read one GDELT 1.0 checksum or size inventory in publication order. The first
+valid entry for a filename wins. Blank inventories are allowed. If a nonblank
+response contains no recognizable archive entry, raise a `GdeltError` naming
+that inventory and including an excerpt of the response.
 """
-function _joined_list_text(md5_text::String, size_text::String, folder_url::String)::String
+function _v1_inventory(text::String, source_url::String; checksums::Bool)::OrderedDict{String,String}
 
-    # the size of each file, by its name -
-    sizes = Dict{String,String}();
-    size_names = String[];
-    for line ∈ eachsplit(size_text, '\n')
-        parts = split(line, ' '; keepempty = false);
-        if (length(parts) == 2)
-            sizes[String(parts[2])] = String(parts[1]);
-            push!(size_names, String(parts[2]));
+    fields = r"^([0-9]+)[ \t]+([^\s/]+\.zip)\z"i;
+    if (checksums == true)
+        fields = r"^([0-9a-f]{32})[ \t]+([^\s/]+\.zip)\z"i;
+    end
+    entries = OrderedDict{String,String}();
+    for line ∈ eachsplit(text, '\n')
+        parts = match(fields, strip(line));
+        if (isnothing(parts) == false)
+            value, name = parts.captures;
+            if (checksums == false && isnothing(tryparse(Int64, value)) == true)
+                continue;
+            end
+            if (isnothing(_file_time(name)) == false && haskey(entries, name) == false)
+                entries[String(name)] = String(value);
+            end
         end
     end
+    if (isempty(entries) == true && isempty(strip(text)) == false)
+        excerpt = first(strip(text), _MESSAGE_LENGTH);
+        throw(GdeltError(200, source_url, "no file entries in the inventory: $(excerpt)"));
+    end
 
-    # the files of the list of hashes, each with its size -
+    return entries;
+end
+
+"""
+    _joined_list_text(hashes, sizes, folder_url::String) -> String
+
+Join parsed V1 inventories as `<size> <md5> <url>` lines. Files from the
+checksum inventory appear first, followed by files found only in the size
+inventory. A missing checksum or size is written as `-`.
+"""
+function _joined_list_text(hashes::OrderedDict{String,String}, sizes::OrderedDict{String,String},
+    folder_url::String)::String
+
     lines = String[];
-    hashed = Set{String}();
-    for line ∈ eachsplit(md5_text, '\n')
-        parts = split(line, ' '; keepempty = false);
-        if (length(parts) != 2)
-            continue;
-        end
-
-        # GDELT's lists name some files twice: keep the first line of a file -
-        name = String(parts[2]);
-        if (in(name, hashed) == true)
-            continue;
-        end
-        push!(hashed, name);
-        push!(lines, get(sizes, name, "-") * " " * String(parts[1]) * " " * folder_url * name);
+    for (name, hash) ∈ hashes
+        push!(lines, get(sizes, name, "-") * " " * hash * " " * folder_url * name);
     end
-
-    # the files that only the list of sizes names -
-    for name ∈ size_names
-        if (in(name, hashed) == false)
-            push!(lines, sizes[name] * " - " * folder_url * name);
+    for (name, size) ∈ sizes
+        if (haskey(hashes, name) == false)
+            push!(lines, size * " - " * folder_url * name);
         end
     end
 

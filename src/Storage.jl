@@ -15,7 +15,8 @@
 #   state/missing_batches.txt                 the batches that the recorder gave up on
 #   state/heartbeat.toml                      rewritten every 15 seconds; the
 #                                             watchdog reads it (see Watchdog.jl)
-#   state/recorder.pid                        the lock: one recorder per data folder
+#   state/recorder.lock                       the persistent file on which writers take the OS lock
+#   state/recorder.pid                        the PID of the current owner
 #   logs/recorder.log                         what the recorder did
 #
 # The stamp is the 14 digits of the batch, yyyymmddHHMMSS in UTC, and the
@@ -120,6 +121,17 @@ Print the message of the format change.
 function Base.showerror(io::IO, change::_GdeltFormatChanged)
     print(io, change.message);
 end
+
+"""
+    struct _RecorderLock
+
+The open file carrying the operating system lock and the PID file identifying
+its owner. The PID file is removed before the operating system lock is released.
+"""
+struct _RecorderLock
+    guard::Base.Filesystem.File
+    pidfile::Pidfile.LockMonitor
+end
 # --- TYPES ABOVE HERE ----------------------------------------------------------------------------------------- #
 
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
@@ -129,11 +141,6 @@ const _GKG_ZIP_NAME = r"^\d{14}\.gkg\.csv\.zip$";
 
 # how long the recorder keeps a backup zip, in days -
 const _BACKUP_DAYS = 7;
-
-# the lock file is touched every 30 seconds while a recorder holds the lock. A
-# lock file that was not touched for five times this many seconds is taken to
-# belong to a recorder that hangs, and the next recorder takes the lock -
-const _LOCK_STALE_SECONDS = 60.0;
 
 # === NAMES, TIMES, AND PATHS BELOW HERE ====================================== #
 """
@@ -212,7 +219,7 @@ end
 """
     _lock_path(data_dir::AbstractString) -> String
 
-The path of the lock file, `state/recorder.pid`.
+The path of the owner’s PID file, `state/recorder.pid`.
 """
 function _lock_path(data_dir::AbstractString)::String
     return joinpath(data_dir, "state", "recorder.pid");
@@ -671,67 +678,112 @@ function _lock_holder(path::AbstractString)::Tuple{Int,Bool}
 end
 
 """
-    _claim_lock!(data_dir::AbstractString) -> Pidfile.LockMonitor
+    _try_guard(guard::Base.Filesystem.File) -> Bool
 
-Take the lock of the data folder, the file `state/recorder.pid`, so that two
-recorders never write the same files. Every writer takes the lock: the
-continuous recorder and the recorder of one batch.
-
-The lock is `FileWatching.Pidfile` of the Julia standard library. The lock file
-is made in one step that fails when the file exists, holds the process id, and
-is touched every 30 seconds while the lock is held. A lock file whose process is
-gone, e.g. after `kill -9` or a power cut, is replaced.
-
-### Returns
-- `Pidfile.LockMonitor`: the lock. Pass the lock to `_release_lock!`.
-
-### Throws
-- `GdeltRecorderHalt`: when a process that runs holds the lock. The reason names the process id, and the `retry` field of the halt is `true`, because the data folder is free again when that process ends.
+Claim the open file without waiting. Return `false` on contention and report
+other operating system errors so that an unsupported filesystem fails closed.
+Closing the handle releases the lock, including when the owner process dies.
 """
-function _claim_lock!(data_dir::AbstractString)::Pidfile.LockMonitor
+function _try_guard(guard::Base.Filesystem.File)::Bool
 
-    path = _lock_path(data_dir);
-    mkpath(dirname(path));
-
-    lock = Pidfile.trymkpidlock(path; stale_age = _LOCK_STALE_SECONDS);
-    if (lock !== false)
-        return lock;
+    if Sys.iswindows()
+        # LockFile reserves the first byte, including on an empty file -
+        result = ccall(:LockFile, stdcall, Cint, (Ptr{Cvoid}, UInt32, UInt32, UInt32, UInt32),
+            fd(guard), 0, 0, 1, 0);
+        if (result != 0)
+            return true;
+        end
+        code = Base.Libc.GetLastError();
+        if (code == 33) # ERROR_LOCK_VIOLATION -
+            return false;
+        end
+        Base.windowserror("locking the recorder data folder", code);
     end
 
-    # the lock file exists. A holder whose process is gone left the file behind -
-    pid, alive = _lock_holder(path);
-    if (alive == false)
-
-        # remove the file only when the file still names the same holder -
-        if (_lock_holder(path) == (pid, false))
-            rm(path; force = true);
-        end
-
-        lock = Pidfile.trymkpidlock(path; stale_age = _LOCK_STALE_SECONDS);
-        if (lock !== false)
-            return lock;
-        end
-        pid, alive = _lock_holder(path);
+    # flock uses LOCK_EX (2) and LOCK_NB (4) for a nonblocking exclusive lock -
+    result = ccall(:flock, Cint, (Cint, Cint), fd(guard), 2 | 4);
+    if (result == 0)
+        return true;
     end
-
-    throw(GdeltRecorderHalt("Another recorder already holds the data folder $(data_dir) " *
-        "(process $(pid), from the lock file $(path)). Stop that recorder first.", true));
+    code = Base.Libc.errno();
+    if (code == Base.Libc.EAGAIN)
+        return false;
+    end
+    Base.systemerror("locking the recorder data folder", code);
 end
 
 """
-    _release_lock!(lock::Pidfile.LockMonitor) -> Nothing
+    _held_folder(data_dir, pid) -> GdeltRecorderHalt
 
-Give the lock of the data folder back, which removes the lock file. Releasing a
-lock twice does nothing.
+Make the retryable halt for a competing writer. The PID can still be unknown
+when a new owner has claimed the guard and is publishing its PID file.
 """
-function _release_lock!(lock::Pidfile.LockMonitor)::Nothing
+function _held_folder(data_dir::AbstractString, pid::Int)::GdeltRecorderHalt
+
+    owner = "";
+    if (pid > 0)
+        owner = " (process $(pid))";
+    end
+    return GdeltRecorderHalt("Another recorder already holds the data folder $(data_dir)$(owner). " *
+        "Stop that recorder first.", true);
+end
+
+"""
+    _claim_lock!(data_dir::AbstractString) -> _RecorderLock
+
+Claim `state/recorder.lock` for the lifetime of the writer before inspecting
+or recovering `state/recorder.pid`. The guard stays on disk between runs so
+all contenders lock the same file. Its age has no bearing on ownership.
+The PID file also honors an active recorder from an earlier SDK version.
+
+### Throws
+- `GdeltRecorderHalt`: another writer owns the data folder and a later start may retry.
+"""
+function _claim_lock!(data_dir::AbstractString)::_RecorderLock
+
+    path = _lock_path(data_dir);
+    state = mkpath(dirname(path));
+    flags = Base.Filesystem.JL_O_RDWR | Base.Filesystem.JL_O_CREAT | Base.Filesystem.JL_O_CLOEXEC;
+    guard = Base.Filesystem.open(joinpath(state, "recorder.lock"), flags, 0o600);
+    try
+        if (_try_guard(guard) == false)
+            pid, _ = _lock_holder(path);
+            throw(_held_folder(data_dir, pid));
+        end
+
+        # PID-only locks from earlier versions still exclude a running owner -
+        marker = Pidfile.trymkpidlock(path);
+        if (marker === false)
+            pid, alive = _lock_holder(path);
+            if (alive == true)
+                throw(_held_folder(data_dir, pid));
+            end
+            rm(path; force = true);
+            marker = Pidfile.trymkpidlock(path);
+            if (marker === false)
+                pid, _ = _lock_holder(path);
+                throw(_held_folder(data_dir, pid));
+            end
+        end
+        return _RecorderLock(guard, marker);
+    catch
+        close(guard);
+        rethrow();
+    end
+end
+
+"""
+    _release_lock!(lock::_RecorderLock) -> Nothing
+
+Remove the owner's PID file, then close the guard. Both handles can be closed twice.
+"""
+function _release_lock!(lock::_RecorderLock)::Nothing
 
     try
-        close(lock);
-    catch
-        # the lock was already released -
+        close(lock.pidfile);
+    finally
+        close(lock.guard);
     end
-
     return nothing;
 end
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #

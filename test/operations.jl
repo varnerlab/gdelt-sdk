@@ -141,9 +141,14 @@ const ANSWER = Ref(UInt8[]);
 """
     answer_with_fixture(request::HTTP.Request) -> HTTP.Response
 
-Answer any request with the bytes of `ANSWER`.
+Serve each V1 checksum inventory at its own URL. Other requests receive the sample selected in `ANSWER`.
 """
 function answer_with_fixture(request::HTTP.Request)::HTTP.Response
+    if request.target == "/events/md5sums"
+        return HTTP.Response(200, fixture("v1_events_md5sums.txt"));
+    elseif request.target == "/gkg/md5sums"
+        return HTTP.Response(200, fixture("v1_gkg_md5sums.txt"));
+    end
     return HTTP.Response(200, ANSWER[]);
 end
 

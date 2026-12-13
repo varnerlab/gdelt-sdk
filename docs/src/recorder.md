@@ -15,7 +15,9 @@ julia --project=. --startup-file=no scripts/record.jl 120
 julia --project=. --startup-file=no scripts/record_once.jl
 ```
 
-Both scripts use the same data-directory lock. The single-batch command leaves the continuous recorder’s checkpoint in place. To run the recorder from a Julia program, see the [recorder API](api/recorder.md).
+Both scripts take an operating system lock on `state/recorder.lock` in the data directory. A paused recorder keeps the lock until its process exits or releases it. Leave this file in place between runs so all writers lock the same file. When upgrading, stop any older recorder that shares the directory before starting the new version.
+
+The single-batch command leaves the continuous recorder’s checkpoint in place. To run the recorder from a Julia program, see the [recorder API](api/recorder.md).
 
 ## One cycle and catch-up
 
@@ -39,7 +41,7 @@ After consecutive failed cycles, the recorder waits 30, 60, 120, 240, then 300 s
 | Every nonblank row has the wrong number of columns | The recorder halts and reports a possible format change. If only some rows have the wrong width, it counts them and processes the others. |
 | Free space falls below `stop_free_gb`, or the checkpoint or configuration fails validation | The recorder halts. Read the reason in the heartbeat or the script output, correct the cause, and restart. |
 
-The continuous script exits with status `0` on a deliberate stop, a finished timed run, or a halt requiring operator action. Another recorder holding the data folder gives status `75`. An unexpected exception gives status `1`. Control+C and an ordinary `kill` release the lock and leave a `stopped` heartbeat. A forced kill can leave a stale heartbeat and lock.
+The continuous script exits with status `0` on a deliberate stop, a finished timed run, or a halt requiring operator action. Another recorder holding the data folder gives status `75`. An unexpected exception gives status `1`. Control+C and an ordinary `kill` release the lock and leave a `stopped` heartbeat. After a forced kill the operating system releases the lock. The last heartbeat and PID file can remain on disk. The next recorder can reclaim the PID file of a dead process.
 
 ## Matching and filter versions
 
@@ -68,7 +70,8 @@ Paths in this table start at `data_dir`.
 | `matches/<version>/<stamp>.meta.toml` | Source filename, batch time, download time, filter version, total, matched and malformed row counts, and `md5_verified`. A reused backup takes its download time from its modification time. |
 | `state/last_batch.txt` | Continuous recorder’s checkpoint. |
 | `state/missing_batches.txt` | Batches given up or skipped, with reasons. Created when needed. |
-| `state/recorder.pid` | Lock identifying the process holding the directory. |
+| `state/recorder.lock` | Permanent file used to obtain exclusive access. Its presence alone is normal, even when the recorder is stopped. |
+| `state/recorder.pid` | Identifies the owner during a run. An orderly shutdown removes this file. |
 | `state/heartbeat.toml` | Current run state, times and counters, or a halt reason. |
 | `logs/recorder.log` | Timestamped recorder messages. |
 

@@ -229,6 +229,49 @@ function _json_datetime(text::AbstractString)::Union{Nothing,DateTime}
 end
 
 """
+    _decimal_int64(text::AbstractString) -> Union{Nothing,Int64}
+
+Read an exact signed 64-bit integer from decimal or scientific notation.
+An integer can have at most 19 significant decimal digits. Count the decimal
+places before appending zeros so even a large exponent needs no large power of ten.
+"""
+function _decimal_int64(text::AbstractString)::Union{Nothing,Int64}
+
+    integer = tryparse(Int64, text);
+    if (isnothing(integer) == false)
+        return integer;
+    end
+
+    parts = match(r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?\z", strip(text));
+    if (isnothing(parts) == true)
+        return nothing;
+    end
+    sign, whole, fraction, exponent_text = parts.captures;
+    fraction = something(fraction, "");
+    digits = whole * fraction;
+    if (isempty(digits) == true)
+        return nothing;
+    end
+    digits = lstrip(digits, '0');
+    if (isempty(digits) == true)
+        return Int64(0);
+    end
+
+    significant = rstrip(digits, '0');
+    trailing_zeros = length(digits) - length(significant);
+    minimum_exponent = length(fraction) - trailing_zeros;
+    exponent = tryparse(Int, something(exponent_text, "0"));
+    if (isnothing(exponent) == true || length(significant) > 19)
+        return nothing;
+    end
+    if (minimum_exponent <= exponent <= minimum_exponent + (19 - length(significant)))
+        return tryparse(Int64, sign * significant * repeat("0", exponent - minimum_exponent));
+    end
+
+    return nothing;
+end
+
+"""
     _typed_field(entry::AbstractDict, key::String, kind::Type)
 
 The value that `entry` holds under `key`, as a `kind`, where `kind` is the type
@@ -270,9 +313,13 @@ function _typed_field(entry::AbstractDict, key::String, kind::Type)
         end
         number = value;
         if (isa(value, AbstractString) == true)
-            number = tryparse(Int64, value);
-            if (isnothing(number) == true)
-                number = tryparse(Float64, value);
+            if (kind === Int64)
+                number = _decimal_int64(value);
+            else
+                number = tryparse(Int64, value);
+                if (isnothing(number) == true)
+                    number = tryparse(Float64, value);
+                end
             end
         end
         if (isa(number, Real) == true && isa(number, Bool) == false && isfinite(number) == true)

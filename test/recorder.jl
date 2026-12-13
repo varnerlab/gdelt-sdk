@@ -483,6 +483,11 @@ end
     try
         @test readline(holder) == "locked"
         held = read(path, String);
+        if Sys.isunix()
+            # A PID-only recorder from an older version may be suspended indefinitely -
+            run(`kill -STOP $(getpid(holder))`);
+            run(`touch -t 200001010000 $path`);
+        end
         @test_throws GdeltRecorderHalt GdeltSDK._claim_lock!(dir)
         message = "";
         try
@@ -2404,4 +2409,89 @@ end
     @test isempty(seen) == false
     @test all(seen) == true
     GdeltSDK._release_lock!(recorder.lock);
+end
+
+@testset "a live recorder keeps ownership during stale PID recovery" begin
+    dir = mktempdir();
+    path = GdeltSDK._lock_path(dir);
+    holder = GdeltSDK._claim_lock!(dir);
+    try
+        if Sys.isunix()
+            # A suspended process cannot refresh its PID file. Age it beyond the former timeout.
+            run(`touch -t 200001010000 $path`);
+            @test_throws GdeltRecorderHalt GdeltSDK._claim_lock!(dir)
+        end
+        # A stale marker cannot grant a second writer ownership while a claim is active.
+        original = path * ".original";
+        mv(path, original);
+        try
+            write(path, "99999999\n");
+            @test_throws GdeltRecorderHalt GdeltSDK._claim_lock!(dir)
+            @test_throws GdeltRecorderHalt GdeltSDK._halt_before_start!(dir, "bad settings")
+            @test !isfile(GdeltSDK._heartbeat_path(dir))
+        finally
+            mv(original, path; force = true);
+        end
+    finally
+        GdeltSDK._release_lock!(holder);
+    end
+    successor = GdeltSDK._claim_lock!(dir);
+    try
+        @test startswith(read(path, String), string(getpid()))
+    finally
+        GdeltSDK._release_lock!(successor);
+    end
+end
+
+@testset "simultaneous recorder starts recover one abandoned PID" begin
+    dir = mktempdir();
+    path = GdeltSDK._lock_path(dir);
+    mkpath(dirname(path));
+    write(path, "99999999\n");
+    script = """
+        using GdeltSDK
+        println("ready"); flush(stdout); readline()
+        owner = try
+            GdeltSDK._claim_lock!(ARGS[1])
+        catch err
+            err isa GdeltRecorderHalt && err.retry || rethrow()
+            nothing
+        end
+        println(isnothing(owner) ? "busy" : "owner"); flush(stdout); readline()
+        isnothing(owner) || GdeltSDK._release_lock!(owner)
+        """;
+    cmd = `$(Base.julia_cmd()) --project=$(dirname(@__DIR__)) --startup-file=no -e $script $dir`;
+    workers = Base.Process[];
+    try
+        for _ in 1:2
+            push!(workers, open(ignorestatus(cmd), "r+"));
+        end
+        @test [readline(worker) for worker in workers] == ["ready", "ready"]
+        for worker in workers
+            println(worker, "start"); flush(worker);
+        end
+        results = [readline(worker) for worker in workers];
+        @test sort(results) == ["busy", "owner"]
+        if count(==("owner"), results) == 1
+            owner = workers[findfirst(==("owner"), results)];
+            @test startswith(read(path, String), string(getpid(owner)))
+            @test_throws GdeltRecorderHalt GdeltSDK._claim_lock!(dir)
+            kill(owner, Base.SIGKILL);
+            wait(owner);
+            next_owner = GdeltSDK._claim_lock!(dir);
+            try
+                @test startswith(read(path, String), string(getpid()))
+            finally
+                GdeltSDK._release_lock!(next_owner);
+            end
+        end
+    finally
+        for worker in workers
+            if process_running(worker)
+                close(worker.in);
+            end
+            wait(worker);
+            close(worker);
+        end
+    end
 end

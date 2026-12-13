@@ -106,7 +106,7 @@ The state of the run:
 - `exit_hook_set::Bool`: whether [`record!`](@ref) has registered the function that ends a run when the Julia process exits.
 - `exiting::Bool`: `true` once that function has ended a run. The Julia process is on its way out, and the recorder writes nothing more.
 - `exit_process::Bool`: whether that function also ends the Julia process. A run has the value of the `exit_process` argument of [`record!`](@ref), and the value is `false` when no run goes on.
-- `lock::Union{Nothing,Pidfile.LockMonitor}`: the lock of the data folder, while the recorder holds the lock.
+- `lock::Union{Nothing,_RecorderLock}`: the data folder lock held during a run.
 - `beat_timer::Union{Nothing,Timer}`: the timer of the heartbeat, which fires every `heartbeat_seconds` while a run goes on.
 - `beat_task::Union{Nothing,Task}`: the task that rewrites the heartbeat each time the timer fires.
 - `beat_lock::ReentrantLock`: held while the heartbeat is written.
@@ -154,7 +154,7 @@ mutable struct GdeltRecorder
     exit_hook_set::Bool
     exiting::Bool
     exit_process::Bool
-    lock::Union{Nothing,Pidfile.LockMonitor}
+    lock::Union{Nothing,_RecorderLock}
     beat_timer::Union{Nothing,Timer}
     beat_task::Union{Nothing,Task}
     beat_lock::ReentrantLock
@@ -434,13 +434,19 @@ because the heartbeat belongs to that recorder.
 """
 function _halt_before_start!(data_dir::AbstractString, reason::AbstractString)::Union{}
 
-    held = false;
-    if (isfile(_lock_path(data_dir)) == true)
-        _, held = _lock_holder(_lock_path(data_dir));
-    end
-
-    if (held == false)
-        _write_heartbeat!(data_dir, Dict{String,Any}("state" => "halted", "reason" => _halt_message(reason)));
+    try
+        owner = _claim_lock!(data_dir);
+        try
+            _write_heartbeat!(data_dir, Dict{String,Any}("state" => "halted", "reason" => _halt_message(reason)));
+        finally
+            _release_lock!(owner);
+        end
+    catch exception
+        if (isa(exception, Base.IOError) == true || isa(exception, SystemError) == true)
+            println("Could not write the halt heartbeat: ", sprint(showerror, exception));
+        elseif (isa(exception, GdeltRecorderHalt) == false || exception.retry == false)
+            rethrow();
+        end
     end
 
     throw(GdeltRecorderHalt(String(reason)));
@@ -1391,18 +1397,16 @@ has already finished, Julia ends with a fatal error.
 **Nothing in this function may wait.** Julia runs an `atexit` function on top
 of whichever task the signal interrupted. A wait hands the process back to the
 other tasks, and the record loop goes on in the middle of the exit. So the
-function takes no lock and writes two small files. The function does not
-release the lock of the data folder: releasing the lock closes a timer, and
-closing a timer waits. Julia releases the lock itself, and removes the lock
-file, when it clears up at the end of the process.
+function writes the final heartbeat and log entry while the recorder still
+owns its data folder. In library mode the process retains the guard until exit.
 
 For a recorder whose run was started with `exit_process = true`, as
 `scripts/record.jl` starts it, the function does not leave the end of the
 process to Julia. After the heartbeat and the log line, the function removes
-the lock file, and ends the process with the exit code `0`, with the `_exit`
+the PID file, releases the data folder, and ends the process with the exit code `0`, with the `_exit`
 function of the C library. No other `atexit` function runs after that. The
 reason is Julia 1.10, which can wait forever in its own exit after a signal:
-the process then stays, and the lock file stays with it.
+the process can then keep the data folder locked.
 
 The function must also need no compiling when Julia calls it, so
 [`record!`](@ref) compiles the function when it registers the function. A
@@ -1446,7 +1450,7 @@ function _stop_at_exit!(recorder::GdeltRecorder)::Nothing
     # end the process here, with the exit code 0 -
     if (recorder.exit_process == true)
         try
-            rm(_lock_path(data_dir); force = true);
+            _release_lock!(recorder.lock);
         catch
         end
         ccall(:_exit, Cvoid, (Cint,), 0);
@@ -1580,14 +1584,14 @@ A run ends in one of six ways:
 - The time of a timed run is up. The method returns, and the last heartbeat says `finished`.
 - [`stop!`](@ref) is called from another task. The method returns after the batch in progress, and the last heartbeat says `stopped`. A stop that was asked for before the run started ends the run before its first cycle.
 - The run is interrupted by Control+C in the REPL. The method returns, at once or after the batch in progress, and the last heartbeat says `stopped`.
-- The Julia process exits, which is what Control+C and `kill` do to a script. The method does not return. A function that the method registered with `atexit` writes the last heartbeat, which says `stopped`, and Julia releases the lock at the end of the process. With `exit_process = true`, that function also removes the lock file and ends the process itself.
+- The Julia process exits, which is what Control+C and `kill` do to a script. The method does not return. A function that the method registered with `atexit` writes the last heartbeat, which says `stopped`, and Julia releases the lock at the end of the process. With `exit_process = true`, that function also removes the PID file, releases the data folder, and ends the process itself.
 - The recorder halts, e.g. on a disk that is nearly full. The method throws a [`GdeltRecorderHalt`](@ref), and the last heartbeat says `halted`, with the reason.
 - An unexpected error. The method throws the error, and the last heartbeat says `crashed`, with the error.
 
 ### Arguments
 - `recorder::GdeltRecorder`: the recorder, from [`connect_recorder`](@ref).
 - `duration_seconds::Union{Nothing,Real}`: how long to record, in seconds. The default, `nothing`, records until the recorder is stopped. The time is checked before each batch and before each cycle, so a run ends after the batch in progress.
-- `exit_process::Bool`: what happens when the Julia process exits during the run. The value `true` is for a script whose only job is the recorder, as `scripts/record.jl`: the function that writes the last heartbeat then also removes the lock file and ends the process at once, with the exit code `0`, and no other `atexit` function of the process runs. Julia 1.10 can otherwise wait forever in its own exit after Control+C or `kill`. The default, `false`, leaves the end of the process to Julia.
+- `exit_process::Bool`: what happens when the Julia process exits during the run. The value `true` is for a script whose only job is the recorder, as `scripts/record.jl`: the function that writes the last heartbeat then also removes the PID file, releases the data folder, and ends the process at once, with the exit code `0`, and no other `atexit` function of the process runs. Julia 1.10 can otherwise wait forever in its own exit after Control+C or `kill`. The default, `false`, leaves the end of the process to Julia.
 
 ### Returns
 - `GdeltRecorder`: the recorder, whose fields hold the counters of the run.

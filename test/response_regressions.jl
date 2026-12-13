@@ -201,3 +201,65 @@ end
         close(server);
     end
 end
+
+@testset "query counts preserve exact decimal text" begin
+    for (text, expected) in [
+        ("9007199254740993.0", Int64(9007199254740993)),
+        ("9.007199254740993e15", Int64(9007199254740993)),
+        ("9223372036854775807.00", typemax(Int64)),
+        ("-92233720368547758080e-1", typemin(Int64)),
+        (" +.1200E+2 ", Int64(12)), ("-0e1000000", Int64(0)),
+    ]
+        body = JSON.json(Dict("tonechart" => [Dict("count" => text)]));
+        table = process_tonechart_response_dataframe(MyGdeltDocToneChartEndpointModel, body);
+        @test only(table.count) === expected
+    end
+    for text in ["1.0000000000000001", "-9223372036854775809.0", "9223372036854775808.0",
+        "9.0071992547409931e15", "1e-1000000", "1e99999999999999999999", ".", "e4"]
+        body = JSON.json(Dict("tonechart" => [Dict("count" => text)]));
+        @test_throws GdeltError process_tonechart_response_dataframe(MyGdeltDocToneChartEndpointModel, body)
+    end
+end
+
+@testset "each GDELT 1.0 inventory identifies its own invalid response" begin
+    checksum = "0123456789abcdef0123456789abcdef";
+    name = "20130401.export.CSV.zip";
+    md5_body = Ref("");
+    size_body = Ref("");
+    server, base = start_server() do request
+        return HTTP.Response(200, endswith(request.target, "md5sums") ? md5_body[] : size_body[]);
+    end
+    try
+        client = test_client(base);
+        model = build(MyGdeltV1EventsFileListEndpointModel);
+        html = "<html>Busy</html>";
+        for (hashes, sizes, source) in [(html, html, "md5sums"), (html, "10 $name", "md5sums"),
+            ("$checksum $name", html, "filesizes"), ("invalid $name", "10 $name", "md5sums"),
+            ("$checksum $name", "-9 $name", "filesizes"),
+            ("$checksum $name", "9223372036854775808 $name", "filesizes")]
+            md5_body[] = hashes;
+            size_body[] = sizes;
+            caught = try
+                api(client, model);
+                nothing;
+            catch exception
+                exception;
+            end
+            @test caught isa GdeltError
+            if caught isa GdeltError
+                @test caught.status == 200
+                @test caught.url == base * "/events/" * source
+                @test occursin(source == "md5sums" ? hashes : sizes, sprint(showerror, caught))
+            end
+        end
+        md5_body[] = " \r\n";
+        size_body[] = " \t";
+        @test isempty(api(client, model))
+        size_body[] = "10\t$name\r\n";
+        table = api(client, model);
+        @test isequal(table.md5, [missing])
+        @test table.size == [10]
+    finally
+        close(server);
+    end
+end

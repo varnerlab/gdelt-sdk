@@ -314,9 +314,12 @@ function _joined_list_body(client::GdeltClient, request_url::String)::String
     folder_url = request_url[1:(end - length("md5sums"))];
 
     md5_text = _valid_text(_http_get(client, request_url));
-    size_text = _valid_text(_http_get(client, folder_url * "filesizes"));
+    hashes = _v1_inventory(md5_text, request_url; checksums = true);
+    size_url = folder_url * "filesizes";
+    size_text = _valid_text(_http_get(client, size_url));
+    sizes = _v1_inventory(size_text, size_url; checksums = false);
 
-    return _joined_list_text(md5_text, size_text, folder_url);
+    return _joined_list_text(hashes, sizes, folder_url);
 end
 
 """

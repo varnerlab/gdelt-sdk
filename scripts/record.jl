@@ -17,8 +17,8 @@
 # the heartbeat file, state/heartbeat.toml in the data folder, holds under pid.
 # Both end the run as a stopped run: the last heartbeat says "stopped", the lock
 # of the data folder is given back, and the process ends with the exit code 0.
-# kill -9 ends the process at once: the last heartbeat then still says that the
-# recorder runs, and the next start replaces the lock.
+# A forced kill releases the operating system lock. The last heartbeat can
+# still report an active recorder, and the next start reclaims the dead owner’s PID file.
 #
 # Two other scripts go with this one. The scripts/launchd.sh script makes macOS
 # start the recorder at login and start it again after a crash. The
