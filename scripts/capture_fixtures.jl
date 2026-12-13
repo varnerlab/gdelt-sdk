@@ -24,8 +24,8 @@
 # fixture, and names the fixtures that were not captured in its last line.
 #
 # The script does not load the package, so that the script runs when the package
-# does not. It uses the Downloads standard library, and two packages that the
-# project installs: ZipArchives and CodecZlib.
+# does not. It uses the Downloads standard library, and the JSON, ZipArchives,
+# and CodecZlib packages in the project.
 #
 # A fixture of a query API is a real GDELT response, saved as GDELT sent it,
 # byte for byte: each request asks for a small result. A GDELT file is too
@@ -37,6 +37,7 @@
 # =============================================================================
 import CodecZlib
 import Downloads
+import JSON
 import ZipArchives
 
 const _PATH_TO_ROOT = dirname(dirname(@__FILE__));
@@ -210,6 +211,7 @@ const FILE_CAPTURES = [
 
     # the Visual Global Knowledge Graph, whose newest file is of 2022-02-22 -
     (name = "vgkg_lastupdate.txt", url = DATA_HOST * "/gdeltv2_cloudvision/lastupdate.txt", kind = :whole),
+    (name = "vgkg_20160212213000.csv.gz", url = DATA_HOST * "/gdeltv2_cloudvision/20160212213000.imagetagsv1.csv.gz", kind = :gz_rows),
     (name = "vgkg.csv.gz", url = DATA_HOST * "/gdeltv2_cloudvision/20220222160000.imagetags.csv.gz", kind = :gz_rows),
 
     # the lookup tables. The GCAM codebook starts with a header row -
@@ -426,16 +428,57 @@ function zip_rows(body::Vector{UInt8}, count::Int, damaged::Bool)::Vector{UInt8}
 end
 
 """
-    capture(name::String, address::String, kind::Symbol) -> String
+    _check_query_capture(name::String, content::Vector{UInt8}) -> Nothing
+
+Check a query response before replacing a saved fixture. An empty JSON object
+is a valid search result. The short-query fixture holds GDELT's error in plain text.
+"""
+function _check_query_capture(name::String, content::Vector{UInt8})::Nothing
+
+    if (name == "doc_error.txt")
+        if (strip(String(copy(content))) != "Your query was too short or too long.")
+            throw(ArgumentError("$(name) did not contain GDELT's short-query error."));
+        end
+    elseif (endswith(name, ".json") == true)
+        body = String(copy(content));
+        if (isvalid(body) == false)
+            throw(ArgumentError("$(name) contained invalid UTF-8."));
+        end
+        payload = try
+            JSON.parse(body);
+        catch exception
+            if (isa(exception, InterruptException) == true)
+                rethrow();
+            end
+            throw(ArgumentError("$(name) did not contain a JSON response."));
+        end
+        if (isa(payload, AbstractDict) == false || haskey(payload, "error") == true)
+            throw(ArgumentError("$(name) did not contain a query result."));
+        end
+        if (isempty(payload) == false)
+            for entry ∈ values(payload)
+                if (isa(entry, AbstractVector) == true)
+                    return nothing;
+                end
+            end
+            throw(ArgumentError("$(name) contained no list of results."));
+        end
+    end
+
+    return nothing;
+end
+
+"""
+    capture(name::String, address::String, kind::Symbol; directory::String = _PATH_TO_FIXTURES) -> String
 
 Request `address` from GDELT, keep the part of the response that `kind` names,
-and write that part to `test/fixtures/<name>`. The kinds are listed above the
-`FILE_CAPTURES` table.
+and save the fixture as `name` in `directory`, which defaults to `test/fixtures/`.
+The comments on the `FILE_CAPTURES` table describe each kind of fixture.
 
 ### Returns
 - `String`: the path of the file that was written.
 """
-function capture(name::String, address::String, kind::Symbol)::String
+function capture(name::String, address::String, kind::Symbol; directory::String = _PATH_TO_FIXTURES)::String
 
     content = UInt8[];
     if (kind == :whole)
@@ -458,8 +501,9 @@ function capture(name::String, address::String, kind::Symbol)::String
         error("$(kind) is not a kind of fixture");
     end
 
-    mkpath(_PATH_TO_FIXTURES);
-    path = joinpath(_PATH_TO_FIXTURES, name);
+    _check_query_capture(name, content);
+    mkpath(directory);
+    path = joinpath(directory, name);
     write(path, content);
 
     return path;

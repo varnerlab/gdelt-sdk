@@ -182,8 +182,7 @@ mentions file, and the GKG file. GDELT rewrites the list every 15 minutes.
 - `translated::Bool`: The value `true` asks for the newest batch of the translated articles, `GET /gdeltv2/lastupdate-translation.txt`. The default is `false`.
 
 ### Constructors
-- `MyGdeltLatestFilesEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
-  `build(MyGdeltLatestFilesEndpointModel, data::NamedTuple)`, to fill in the fields and to check them.
+- `MyGdeltLatestFilesEndpointModel()`: selects the original inventory. Use `build(MyGdeltLatestFilesEndpointModel, (translated = true,))` for the translated inventory.
 """
 mutable struct MyGdeltLatestFilesEndpointModel <: AbstractGdeltFileListEndpointModel
 
@@ -191,7 +190,7 @@ mutable struct MyGdeltLatestFilesEndpointModel <: AbstractGdeltFileListEndpointM
     translated::Bool
 
     # methods -
-    MyGdeltLatestFilesEndpointModel() = new(); # empty, the build method sets the fields
+    MyGdeltLatestFilesEndpointModel() = new(false);
 end
 
 """
@@ -201,9 +200,9 @@ Endpoint model for the list of every GDELT 2.0 file, `GET /gdeltv2/masterfilelis
 This endpoint returns every events, mentions, and GKG file that GDELT 2.0 has
 published since February 2015.
 
-The list is about 130 MB. Give a `start` and a `stop` to get the files of a
-window: the [`api`](@ref) method then saves the list to a temporary file and
-reads the file line by line, so the whole list is never held in memory.
+The list is about 130 MB. The [`api`](@ref) method saves the list to a temporary
+file and reads each line into the result table. Set `start` or `stop` to keep
+only files in the requested window.
 
 ### Fields
 - `translated::Bool`: The value `true` asks for the list of the files of the translated articles, `GET /gdeltv2/masterfilelist-translation.txt`. The default is `false`.

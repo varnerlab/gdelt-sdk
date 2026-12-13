@@ -49,7 +49,7 @@ the client holds no credentials. Build a client with the keyword constructor,
 - `api_base_url::String`: the host of the query APIs. The default is [`GDELT_API_BASE_URL`](@ref).
 - `data_base_url::String`: the host of the files. The default is [`GDELT_DATA_BASE_URL`](@ref).
 - `user_agent::String`: the value of the `User-Agent` header of each request.
-- `timeout_seconds::Float64`: how long a request waits for GDELT to send data before the request fails.
+- `timeout_seconds::Float64`: the connection and read timeouts, in seconds. The keyword constructor rounds a positive fraction up to a whole second.
 - `min_interval_seconds::Float64`: the shortest time between two requests to the host of the query APIs. The package keeps one clock for each host, so two clients in one Julia session share the clock.
 - `retry_wait_seconds::Vector{Float64}`: how long to wait before each retry of a request that failed with HTTP `429`, with an HTTP status of `500` or above, or with no response. The number of entries is the number of retries.
 
@@ -178,7 +178,8 @@ abstract type AbstractGdeltQueryEndpointModel <: AbstractGdeltEndpointModel end
     AbstractGdeltDocEndpointModel <: AbstractGdeltQueryEndpointModel
 
 Endpoints of the DOC 2.0 API, which searches the full text of the online news
-that GDELT monitored in the last 3 months.
+that GDELT monitored. GDELT documents search windows starting on January 1,
+2017. Non-timeline modes search the final three months of the requested window.
 """
 abstract type AbstractGdeltDocEndpointModel <: AbstractGdeltQueryEndpointModel end
 

@@ -136,7 +136,7 @@ const SMOKE = [
 #   - The ImageCollage, ImageCollageInfo, WordCloudImageTags, and
 #     WordCloudImageWebTags modes of DOC 2.0 read the images that the GDELT
 #     Visual Global Knowledge Graph processed. The newest file of that graph is
-#     of 2022-02-22, and DOC 2.0 searches the last 3 months.
+#     dated 2022-02-22, outside the recent windows requested by this script.
 #   - Each list of topics of the TrendingTopics mode of TV 2.0 was empty on
 #     2026-12-12. The television archive ends on 2024-10-10.
 const MODES_WITHOUT_LIVE_ROWS = [

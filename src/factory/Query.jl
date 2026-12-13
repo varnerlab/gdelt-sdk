@@ -13,10 +13,11 @@
 const _GDELT_DOC_PATH = "/api/v2/doc/doc";
 
 # the units of a DOC 2.0 timespan -
-const _GDELT_DOC_TIMESPAN_UNITS = ["min", "h", "hours", "d", "days", "w", "weeks", "m", "months"];
+const _GDELT_DOC_TIMESPAN_UNITS = ["min", "h", "hours", "d", "days", "w", "week", "weeks", "m", "months"];
 
-# the orders that DOC 2.0 sorts a list of articles in -
-const _GDELT_DOC_SORTS = ["datedesc", "dateasc", "tonedesc", "toneasc", "hybridrel"];
+# the DOC sort orders for images and articles -
+const _GDELT_IMAGE_SORTS = ["datedesc", "dateasc", "tonedesc", "toneasc"];
+const _GDELT_DOC_SORTS = vcat(_GDELT_IMAGE_SORTS, "hybridrel");
 
 """
     _query_options(query::String, mode::String) -> Vector{Pair{String,String}}
@@ -37,6 +38,24 @@ const _GDELT_GEOJSON_PATH = "/api/v1/gkg_geojson";
 
 # the orders that the Context 2.0 API and the two television APIs sort a list in -
 const _GDELT_DATE_SORTS = ["datedesc", "dateasc"];
+
+# the space-segmented language names linked from the Context 2.0 announcement -
+# https://blog.gdeltproject.org/the-languages-of-the-new-web-news-ngram-datasets-web-ngram/
+const _GDELT_CONTEXT_LANGUAGES = String.(split("""
+abkhazian afar afrikaans akan albanian amharic arabic armenian assamese aymara azerbaijani
+basque belarusian bengali bihari bislama bosnian breton bulgarian catalan cebuano corsican
+croatian czech danish dhivehi dutch english estonian faroese fijian finnish french frisian
+galician ganda georgian german greek greenlandic guarani gujarati haitian_creole hausa hawaiian
+hebrew hindi hmong hungarian icelandic igbo indonesian interlingue inuktitut inupiak irish
+italian javanese kannada kazakh khasi kinyarwanda korean kurdish kyrgyz latin latvian lingala
+lithuanian luxembourgish macedonian malagasy malay malayalam maltese manx maori marathi
+mauritian_creole mongolian nauru nepali norwegian norwegian_n nyanja occitan oriya oromo pashto
+persian polish portuguese punjabi quechua rhaeto_romance romanian rundi russian samoan sango
+sanskrit scots scots_gaelic serbian seselwa sesotho shona sindhi sinhalese siswant slovak
+slovenian somali spanish sundanese swahili swedish tagalog tajik tamil tatar telugu tigrinya
+tonga tsonga tswana turkish turkmen uighur ukrainian urdu uzbek venda volapuk waray_philippines
+welsh wolof xhosa yiddish yoruba zhuang zulu
+"""));
 
 # the units of a timespan of the two television APIs -
 const _GDELT_TV_TIMESPAN_UNITS = ["h", "hours", "d", "days", "w", "weeks", "m", "months", "y", "years"];
@@ -106,6 +125,53 @@ function _escaped_list(value::String)::String
     return join(pieces, ",");
 end
 
+"""
+    _assert_doc_query(model::AbstractGdeltDocEndpointModel, name::String) -> Nothing
+
+Check the DOC search text and time window. GDELT rejects a lone ASCII letter.
+"""
+function _assert_doc_query(model::AbstractGdeltDocEndpointModel, name::String)::Nothing
+
+    _assert_text(model.query, "query", name);
+    if (occursin(r"^[A-Za-z]$", strip(model.query)) == true)
+        throw(ArgumentError("$(name) needs a query longer than one letter."));
+    end
+    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
+    _assert_stamp(model.startdatetime, "startdatetime", name);
+    _assert_stamp(model.enddatetime, "enddatetime", name);
+    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+
+    return nothing;
+end
+
+"""
+    _assert_tv_resolution(model::AbstractGdeltTelevisionEndpointModel, name::String) -> Nothing
+
+Check the TV time resolution. An explicit window for hourly results spans at most seven days.
+"""
+function _assert_tv_resolution(model::AbstractGdeltTelevisionEndpointModel, name::String)::Nothing
+
+    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
+    if (model.dateres != "hour")
+        return nothing;
+    end
+
+    # the timespan or both endpoints have already passed the window checks -
+    if (isnothing(model.timespan) == false)
+        parts = match(r"^([0-9]+)([a-z]+)$", lowercase(model.timespan));
+        limits = Dict("h" => 168, "hours" => 168, "d" => 7, "days" => 7, "w" => 1, "weeks" => 1);
+        if (parse(Int, parts.captures[1]) > get(limits, parts.captures[2], 0))
+            throw(ArgumentError("$(name) takes hourly resolution for at most seven days."));
+        end
+    elseif (isnothing(model.startdatetime) == false && isnothing(model.enddatetime) == false)
+        if (_stamp_datetime(model.enddatetime) - _stamp_datetime(model.startdatetime) > Day(7))
+            throw(ArgumentError("$(name) takes hourly resolution for at most seven days."));
+        end
+    end
+
+    return nothing;
+end
+
 # === THE CHECKS OF EACH MODEL BELOW HERE ==================================== #
 
 # DOC 2.0, mode ArtList -
@@ -114,14 +180,7 @@ function _assert_endpoint(model::MyGdeltDocArticleListEndpointModel)::MyGdeltDoc
     name = "MyGdeltDocArticleListEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the size and the order of the list -
     _assert_between(model.maxrecords, 1, 250, "maxrecords", name);
@@ -136,18 +195,11 @@ function _assert_endpoint(model::MyGdeltDocImageCollageEndpointModel)::MyGdeltDo
     name = "MyGdeltDocImageCollageEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the size and the order of the list -
     _assert_between(model.maxrecords, 1, 250, "maxrecords", name);
-    _assert_one_of(model.sort, _GDELT_DOC_SORTS, "sort", name);
+    _assert_one_of(model.sort, _GDELT_IMAGE_SORTS, "sort", name);
 
     return model;
 end
@@ -158,18 +210,11 @@ function _assert_endpoint(model::MyGdeltDocImageCollageInfoEndpointModel)::MyGde
     name = "MyGdeltDocImageCollageInfoEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the size and the order of the list -
     _assert_between(model.maxrecords, 1, 250, "maxrecords", name);
-    _assert_one_of(model.sort, _GDELT_DOC_SORTS, "sort", name);
+    _assert_one_of(model.sort, _GDELT_IMAGE_SORTS, "sort", name);
 
     return model;
 end
@@ -180,18 +225,11 @@ function _assert_endpoint(model::MyGdeltDocImageCollageShareEndpointModel)::MyGd
     name = "MyGdeltDocImageCollageShareEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the size and the order of the list -
     _assert_between(model.maxrecords, 1, 250, "maxrecords", name);
-    _assert_one_of(model.sort, _GDELT_DOC_SORTS, "sort", name);
+    _assert_one_of(model.sort, _GDELT_IMAGE_SORTS, "sort", name);
 
     return model;
 end
@@ -202,14 +240,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineVolumeEndpointModel)::MyGdelt
     name = "MyGdeltDocTimelineVolumeEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -223,14 +254,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineVolumeRawEndpointModel)::MyGd
     name = "MyGdeltDocTimelineVolumeRawEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -244,14 +268,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineVolumeInfoEndpointModel)::MyG
     name = "MyGdeltDocTimelineVolumeInfoEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -265,14 +282,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineToneEndpointModel)::MyGdeltDo
     name = "MyGdeltDocTimelineToneEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -286,14 +296,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineLanguageEndpointModel)::MyGde
     name = "MyGdeltDocTimelineLanguageEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -307,14 +310,7 @@ function _assert_endpoint(model::MyGdeltDocTimelineSourceCountryEndpointModel)::
     name = "MyGdeltDocTimelineSourceCountryEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     # the smoothing of the timeline -
     _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
@@ -328,14 +324,7 @@ function _assert_endpoint(model::MyGdeltDocToneChartEndpointModel)::MyGdeltDocTo
     name = "MyGdeltDocToneChartEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     return model;
 end
@@ -346,14 +335,7 @@ function _assert_endpoint(model::MyGdeltDocWordCloudImageTagsEndpointModel)::MyG
     name = "MyGdeltDocWordCloudImageTagsEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     return model;
 end
@@ -364,14 +346,7 @@ function _assert_endpoint(model::MyGdeltDocWordCloudImageWebTagsEndpointModel)::
     name = "MyGdeltDocWordCloudImageWebTagsEndpointModel";
     _assert_built(model, name);
 
-    # the search query: not blank -
-    _assert_text(model.query, "query", name);
-
-    # the search window: a timespan, or a start and an end -
-    _assert_timespan(model.timespan, _GDELT_DOC_TIMESPAN_UNITS, "timespan", name);
-    _assert_stamp(model.startdatetime, "startdatetime", name);
-    _assert_stamp(model.enddatetime, "enddatetime", name);
-    _assert_window(model.timespan, model.startdatetime, model.enddatetime, name);
+    _assert_doc_query(model, name);
 
     return model;
 end
@@ -393,7 +368,9 @@ function _assert_endpoint(model::MyGdeltContextArticleListEndpointModel)::MyGdel
 
     # the size, the language, and the order of the list -
     _assert_between(model.maxrecords, 1, 200, "maxrecords", name);
-    _assert_text(model.searchlang, "searchlang", name);
+    if (isnothing(model.searchlang) == false)
+        _assert_one_of(lowercase(model.searchlang), _GDELT_CONTEXT_LANGUAGES, "searchlang", name);
+    end
     _assert_one_of(model.sort, _GDELT_DATE_SORTS, "sort", name);
 
     return model;
@@ -417,6 +394,7 @@ function _assert_endpoint(model::MyGdeltTelevisionClipGalleryEndpointModel)::MyG
     # the size and the order of the list -
     _assert_between(model.maxrecords, 1, 3000, "maxrecords", name);
     _assert_one_of(model.sort, _GDELT_DATE_SORTS, "sort", name);
+    _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
 end
@@ -439,7 +417,7 @@ function _assert_endpoint(model::MyGdeltTelevisionShowChartEndpointModel)::MyGde
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
+    _assert_tv_resolution(model, name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -463,7 +441,7 @@ function _assert_endpoint(model::MyGdeltTelevisionStationChartEndpointModel)::My
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
+    _assert_tv_resolution(model, name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -493,8 +471,8 @@ function _assert_endpoint(model::MyGdeltTelevisionTimelineVolumeEndpointModel)::
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
-    _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
+    _assert_tv_resolution(model, name);
+    _assert_between(model.timelinesmooth, 0, 30, "timelinesmooth", name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -518,8 +496,8 @@ function _assert_endpoint(model::MyGdeltTelevisionTimelineVolumeHeatmapEndpointM
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
-    _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
+    _assert_tv_resolution(model, name);
+    _assert_between(model.timelinesmooth, 0, 30, "timelinesmooth", name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -543,8 +521,8 @@ function _assert_endpoint(model::MyGdeltTelevisionTimelineVolumeStreamEndpointMo
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
-    _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
+    _assert_tv_resolution(model, name);
+    _assert_between(model.timelinesmooth, 0, 30, "timelinesmooth", name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -568,8 +546,8 @@ function _assert_endpoint(model::MyGdeltTelevisionTimelineVolumeNormalizedEndpoi
     # the series, the time step, and the time zone -
     _assert_one_of(model.datacomb, _GDELT_TV_COMBINATIONS, "datacomb", name);
     _assert_one_of(model.datanorm, _GDELT_TV_NORMS, "datanorm", name);
-    _assert_one_of(model.dateres, _GDELT_TV_RESOLUTIONS, "dateres", name);
-    _assert_between(model.timelinesmooth, 1, 30, "timelinesmooth", name);
+    _assert_tv_resolution(model, name);
+    _assert_between(model.timelinesmooth, 0, 30, "timelinesmooth", name);
     _assert_one_of(model.timezoneadj, _GDELT_TV_TIMEZONES, "timezoneadj", name);
 
     return model;
@@ -889,8 +867,10 @@ function _assert_endpoint(model::MyGdeltGkgGeoJsonEndpointModel)::MyGdeltGkgGeoJ
     name = "MyGdeltGkgGeoJsonEndpointModel";
     _assert_built(model, name);
 
-    # the search terms: not blank -
-    _assert_text(model.query, "query", name);
+    # an empty query includes every record in the window -
+    if (model.query != "")
+        _assert_text(model.query, "query", name);
+    end
 
     # the search window, in minutes -
     _assert_between(model.timespan, 15, 1440, "timespan", name);
@@ -1016,7 +996,7 @@ This endpoint returns the images of the articles that match a query, for the ima
     - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `maxrecords::Int64` (optional): the largest number of images to return, between `1` and `250`.
-    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`.
+    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`.
 
   A key that is left out is left out of the request.
 
@@ -1106,7 +1086,7 @@ This endpoint returns the images of the `ImageCollage` mode, and for each image 
     - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `maxrecords::Int64` (optional): the largest number of images to return, between `1` and `250`.
-    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`.
+    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`.
 
   A key that is left out is left out of the request.
 
@@ -1196,7 +1176,7 @@ This endpoint returns the images that the articles that match a query name for s
     - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
     - `maxrecords::Int64` (optional): the largest number of images to return, between `1` and `250`.
-    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`.
+    - `sort::String` (optional): `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`.
 
   A key that is left out is left out of the request.
 
@@ -2159,8 +2139,9 @@ This endpoint returns the clips that match a query best, one row per clip, with 
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `timezoneadj::String` (optional): the UTC offset for the search window and clip times, e.g. `"-05:00"`.
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `maxrecords::Int64` (optional): the largest number of clips to return, between `1` and `3000`.
     - `sort::String` (optional): `"datedesc"` or `"dateasc"`.
@@ -2193,6 +2174,7 @@ function build(model::Type{MyGdeltTelevisionClipGalleryEndpointModel}, data::Nam
     endpoint.enddatetime = _optional_value(data, :enddatetime, String, name);
     endpoint.last24 = _optional_value(data, :last24, Bool, name);
     endpoint.maxrecords = _optional_value(data, :maxrecords, Int64, name);
+    endpoint.timezoneadj = _optional_value(data, :timezoneadj, String, name);
     endpoint.sort = _optional_value(data, :sort, String, name);
 
     # check the values, and return the model -
@@ -2237,6 +2219,7 @@ function url(client::GdeltClient, model::MyGdeltTelevisionClipGalleryEndpointMod
     _add_flag!(options, "last24", model.last24, "yes");
     _add_option!(options, "maxrecords", model.maxrecords);
     _add_option!(options, "sort", model.sort);
+    _add_option!(options, "timezoneadj", model.timezoneadj);
 
     return client.api_base_url * _GDELT_TV_PATH * _query_string(options);
 end
@@ -2252,8 +2235,8 @@ This endpoint returns the share of each television show in the clips that match 
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
@@ -2351,8 +2334,8 @@ This endpoint returns how much of the airtime of each station of a query matches
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
@@ -2503,13 +2486,13 @@ This endpoint returns how much of the airtime of each station of a query matches
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
-    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, between `1` and `30`.
+    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`.
     - `timezoneadj::String` (optional): an offset from UTC, e.g. `"-05:00"`.
 
   A key that is left out is left out of the request.
@@ -2605,13 +2588,13 @@ This endpoint returns the airtime that matches a query in each hour of each day 
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
-    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, between `1` and `30`.
+    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`.
     - `timezoneadj::String` (optional): an offset from UTC, e.g. `"-05:00"`.
 
   A key that is left out is left out of the request.
@@ -2707,13 +2690,13 @@ This endpoint returns the timeline of the `TimelineVol` mode.
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
-    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, between `1` and `30`.
+    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`.
     - `timezoneadj::String` (optional): an offset from UTC, e.g. `"-05:00"`.
 
   A key that is left out is left out of the request.
@@ -2809,13 +2792,13 @@ This endpoint returns the number of clips that the archive holds of each station
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"inflation station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `datanorm::String` (optional): `"perc"` or `"raw"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
-    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, between `1` and `30`.
+    - `timelinesmooth::Int64` (optional): the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`.
     - `timezoneadj::String` (optional): an offset from UTC, e.g. `"-05:00"`.
 
   A key that is left out is left out of the request.
@@ -3052,7 +3035,7 @@ This endpoint returns the entities that the `capnlp:` operator of a TV AI query 
 ### Arguments
 - `model::Type{MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel}`: the type of the model to build.
 - `data::NamedTuple`: the data of the request, with the keys:
-    - `maxrecords::Int64` (optional): the largest number of entities to return, `1` or more.
+    - `maxrecords::Int64` (optional): the requested number of rows, at least `1`. GDELT can return more rows.
 
   A key that is left out is left out of the request. The call `build(MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel)` builds a model with no `maxrecords`.
 
@@ -3223,8 +3206,8 @@ This endpoint returns the share of each television show in the seconds of airtim
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3319,8 +3302,8 @@ This endpoint returns the number of seconds of airtime of each station of a quer
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3468,8 +3451,8 @@ This endpoint returns the number of seconds of airtime that match a query over t
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3567,8 +3550,8 @@ This endpoint returns the seconds of airtime that match a query in each hour of 
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3666,8 +3649,8 @@ This endpoint returns the timeline of the `TimelineVol` mode.
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3765,8 +3748,8 @@ This endpoint returns the seconds of airtime that GDELT analyzed of each station
 - `data::NamedTuple`: the data of the request, with the keys:
     - `query::String` (required): the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`.
     - `timespan::String` (optional): how far back from now to search, e.g. `"3y"`.
-    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
-    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC.
+    - `startdatetime::String` (optional): the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
+    - `enddatetime::String` (optional): the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default).
     - `last24::Bool` (optional): The value `true` includes the broadcasts of the last 24 hours.
     - `datacomb::String` (optional): `"combined"` or `"sep"`.
     - `dateres::String` (optional): `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`.
@@ -3862,7 +3845,7 @@ This endpoint returns the labels that the `visual:` operator of a TV AI query se
 ### Arguments
 - `model::Type{MyGdeltTelevisionAIVisualEntityDetailsEndpointModel}`: the type of the model to build.
 - `data::NamedTuple`: the data of the request, with the keys:
-    - `maxrecords::Int64` (optional): the largest number of labels to return, `1` or more.
+    - `maxrecords::Int64` (optional): the requested number of rows, at least `1`. GDELT can return more rows.
 
   A key that is left out is left out of the request. The call `build(MyGdeltTelevisionAIVisualEntityDetailsEndpointModel)` builds a model with no `maxrecords`.
 

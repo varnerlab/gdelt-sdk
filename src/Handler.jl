@@ -165,41 +165,6 @@ _file_numbers(::Type{T}) where T <: AbstractGdeltLookupEndpointModel = _GDELT_LO
 _file_numbers(::Type{MyGdeltGcamCodebookLookupEndpointModel}) = _GDELT_GCAM_NUMBERS;
 
 """
-    _json_body(model::Type, body::String) -> Dict{String,Any}
-
-Parse the JSON object that a query API returned. A blank body gives an empty
-dictionary.
-
-GDELT sends some errors with HTTP `200` and a body of plain text, e.g. for a
-query that GDELT cannot read. Such a body is not a JSON object, so this function
-throws a [`GdeltError`](@ref) that holds the text. The `url` field of the error
-is empty; [`api`](@ref) fills in the address.
-
-### Throws
-- `GdeltError`: when `body` is not a JSON object.
-"""
-function _json_body(model::Type, body::String)::Dict{String,Any}
-
-    if (isempty(strip(body)) == true)
-        return Dict{String,Any}();
-    end
-
-    # anything that does not parse is a message from GDELT, not a result -
-    parsed = nothing;
-    try
-        parsed = JSON.parse(body);
-    catch
-        parsed = nothing;
-    end
-
-    if (isa(parsed, Dict{String,Any}) == false)
-        throw(GdeltError(200, "", first(strip(body), _MESSAGE_LENGTH)));
-    end
-
-    return parsed;
-end
-
-"""
     _ordered_json_body(body::String) -> OrderedDict{String,Any}
 
 Parse the JSON object that a query API returned, with the keys of each object
@@ -247,18 +212,20 @@ end
 """
     _json_datetime(text::AbstractString) -> Union{Nothing,DateTime}
 
-The time that `text` names, in UTC, or `nothing` when `text` is in neither of
+The date and time written in `text`, or `nothing` when `text` is in neither of
 the two forms that the query APIs write: `20261212T013000Z` and
 `2024-09-05T16:28:06Z`.
 """
 function _json_datetime(text::AbstractString)::Union{Nothing,DateTime}
 
-    time = tryparse(DateTime, text, _GDELT_JSON_TIME_FORMAT);
-    if (isnothing(time) == true)
-        time = tryparse(DateTime, text, _GDELT_JSON_CLIP_TIME_FORMAT);
+    if (occursin(r"^[0-9]{8}T[0-9]{6}Z\z", text) == true)
+        return tryparse(DateTime, text, _GDELT_JSON_TIME_FORMAT);
+    end
+    if (occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z", text) == true)
+        return tryparse(DateTime, text, _GDELT_JSON_CLIP_TIME_FORMAT);
     end
 
-    return time;
+    return nothing;
 end
 
 """
@@ -268,12 +235,11 @@ The value that `entry` holds under `key`, as a `kind`, where `kind` is the type
 of a column: `String`, `Int64`, `Float64`, `DateTime`, or `Any`.
 
 A `String` column takes `""` for a key that `entry` does not have, because
-GDELT leaves out some text fields, e.g. the image of an article. A number or a
-time that is missing, or that cannot be read, means that GDELT changed the form
-of its answer, so the function throws.
+GDELT leaves out some text fields, e.g. the image of an article. An absent number becomes
+`missing`. A number can be a JSON number or numeric text.
 
 ### Throws
-- `GdeltError`: when `entry` has no number or time under `key`, or holds a value there that is not a `kind`.
+- `GdeltError`: when a time is absent or a present value cannot be read as the requested type.
 """
 function _typed_field(entry::AbstractDict, key::String, kind::Type)
 
@@ -298,13 +264,25 @@ function _typed_field(entry::AbstractDict, key::String, kind::Type)
         end
     end
 
-    # a whole number, which GDELT may write as 3 or as 3.0 -
-    if (kind === Int64 && isa(value, Real) == true && isinteger(value) == true)
-        return Int64(value);
-    end
-
-    if (kind === Float64 && isa(value, Real) == true)
-        return Float64(value);
+    if (kind === Int64 || kind === Float64)
+        if (isnothing(value) == true)
+            return missing;
+        end
+        number = value;
+        if (isa(value, AbstractString) == true)
+            number = tryparse(Int64, value);
+            if (isnothing(number) == true)
+                number = tryparse(Float64, value);
+            end
+        end
+        if (isa(number, Real) == true && isa(number, Bool) == false && isfinite(number) == true)
+            if (kind === Int64 && isinteger(number) == true && typemin(Int64) <= number <= typemax(Int64))
+                return Int64(number);
+            end
+            if (kind === Float64 && Float64(number) == number)
+                return Float64(number);
+            end
+        end
     end
 
     throw(GdeltError(200, "", "GDELT's answer holds an entry whose $(key) is $(repr(value)), " *
@@ -317,7 +295,8 @@ end
 A table with one row per entry of `entries`, where an entry is one JSON object
 of a GDELT answer. Each of `columns` is the key of an entry, which becomes the
 name of a column, and the type of that column. No entries give a table with no
-rows and the same columns.
+rows and the same columns. Additional keys in populated answers retain their
+values as separate columns, with `missing` for a key absent from a row.
 
 ### Throws
 - `GdeltError`: when an entry is not a JSON object, or holds a value that is not of the type of its column.
@@ -330,8 +309,11 @@ function _entries_table(entries::AbstractVector, columns::Vector{<:Pair})::DataF
         table[!, name] = kind[];
     end
 
-    # one row per entry -
-    for entry ∈ entries
+    # retain additional fields alongside the known columns -
+    known = Set(names(table));
+    extra_keys = String[];
+    extra_values = Dict{String,Vector{Any}}();
+    for (index, entry) ∈ enumerate(entries)
 
         if (isa(entry, AbstractDict) == false)
             throw(GdeltError(200, "", "GDELT's answer holds the entry $(repr(entry)), which is " *
@@ -342,7 +324,18 @@ function _entries_table(entries::AbstractVector, columns::Vector{<:Pair})::DataF
         for (name, kind) ∈ columns
             push!(row, _typed_field(entry, name, kind));
         end
-        push!(table, row);
+        push!(table, row; promote = true);
+
+        extras = OrderedDict{String,Any}();
+        for (key, value) ∈ entry
+            if (in(key, known) == false)
+                extras[key] = value;
+            end
+        end
+        _add_record!(extra_keys, extra_values, extras, index);
+    end
+    for key ∈ extra_keys
+        table[!, key] = _narrowed_column(extra_values[key]);
     end
 
     return table;
@@ -351,16 +344,22 @@ end
 """
     _json_list(payload::AbstractDict, key::String) -> Vector
 
-The list that the answer `payload` holds under `key`, or an empty list when
-`payload` does not have the key, which is how GDELT answers a query that
-nothing matches.
+Read the named list in a query response. GDELT also sends an empty object
+when nothing matches a query.
 
 ### Throws
-- `GdeltError`: when the value under `key` is not a list.
+- `GdeltError`: when a nonempty object lacks `key` or the value under `key` is not a list.
 """
 function _json_list(payload::AbstractDict, key::String)::Vector
 
-    entries = get(payload, key, Any[]);
+    if (isempty(payload) == true)
+        return Any[];
+    end
+    if (haskey(payload, key) == false)
+        detail = get(payload, "error", "expected a list under $(key), found keys $(collect(keys(payload)))");
+        throw(GdeltError(200, "", first(string(detail), _MESSAGE_LENGTH)));
+    end
+    entries = payload[key];
     if (isa(entries, Vector) == false)
         throw(GdeltError(200, "", "GDELT's answer holds $(repr(entries)) under $(key), which is " *
             "not a list. GDELT may have changed the form of this answer."));
@@ -379,13 +378,19 @@ keys of a time step. Each text value of `query_details`, e.g. `title` and
 """
 function _timeline_table(body::String, model::Type, columns::Vector{<:Pair})::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
 
     # put the name of its series into each time step, so a time step is a row -
-    steps = Dict{String,Any}[];
+    steps = OrderedDict{String,Any}[];
     for series ∈ _json_list(payload, "timeline")
+        if (isa(series, AbstractDict) == false)
+            throw(GdeltError(200, "", "a timeline series must be a JSON object"));
+        end
         for step ∈ _json_list(series, "data")
-            row = Dict{String,Any}(step);
+            if (isa(step, AbstractDict) == false)
+                throw(GdeltError(200, "", "a timeline step must be a JSON object"));
+            end
+            row = OrderedDict{String,Any}(step);
             row["series"] = get(series, "series", "");
             push!(steps, row);
         end
@@ -496,7 +501,7 @@ function _list_table(model::Type, body::String)::DataFrame
     key = _list_key(model);
     columns = _list_columns(model);
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
     table = _entries_table(_json_list(payload, key), columns);
 
     return _note_query_details!(table, payload);
@@ -522,7 +527,8 @@ function _feature_point(feature)::Tuple{Float64,Float64}
     end
 
     if (isa(coordinates, Vector) == true && length(coordinates) >= 2 &&
-        isa(coordinates[1], Real) == true && isa(coordinates[2], Real) == true)
+        isa(coordinates[1], Real) == true && isa(coordinates[2], Real) == true &&
+        isa(coordinates[1], Bool) == false && isa(coordinates[2], Bool) == false)
         return (Float64(coordinates[1]), Float64(coordinates[2]));
     end
 
@@ -531,18 +537,25 @@ function _feature_point(feature)::Tuple{Float64,Float64}
 end
 
 """
-    _datetime_column(values::AbstractVector, name::String) -> Vector{DateTime}
+    _datetime_column(values::AbstractVector, name::String) -> Vector
 
 The values of the column `name` as times in UTC, where each value is text in a
-form that [`_json_datetime`](@ref) reads.
+form that [`_json_datetime`](@ref) reads. An absent time stays `missing`.
 
 ### Throws
-- `GdeltError`: when a value is not such text.
+- `GdeltError`: when a present value cannot be read as a time.
 """
-function _datetime_column(values::AbstractVector, name::String)::Vector{DateTime}
+function _datetime_column(values::AbstractVector, name::String)::Vector
 
     times = DateTime[];
+    if (any(ismissing, values) == true)
+        times = Union{Missing,DateTime}[];
+    end
     for value ∈ values
+        if (ismissing(value) == true)
+            push!(times, missing);
+            continue;
+        end
 
         time = nothing;
         if (isa(value, AbstractString) == true)
@@ -597,7 +610,7 @@ Turn a list of articles from the DOC 2.0 API into a table with one row per artic
 """
 function process_articles_response_dataframe(model::Type, body::String)::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
 
     return _entries_table(_json_list(payload, "articles"), _GDELT_ARTICLE_COLUMNS);
 end
@@ -669,8 +682,10 @@ Turn a timeline of a query API into a table with one row per series and time ste
 ### Returns
 - `DataFrame`: one row per series and time step, with the columns:
     - `series::String`: the name of the series, e.g. `"Volume Intensity"`, a language, a country, or a television station.
-    - `date::DateTime`: the start of the time step, in UTC.
-    - `value::Float64`: the value of the series in that time step. Its unit depends on the mode: a percent of all coverage, a number of articles, an average tone, or seconds of airtime.
+    - `date::DateTime`: the start of the time step in UTC, or in the time zone requested with `timezoneadj` for television.
+    - `value`: the series value as a `Float64`, or `missing` when GDELT omits the value. Depending on the mode, the value measures a percentage of coverage, an article count, average tone, a count of 15-second clips, or seconds of airtime.
+
+  Additional fields in a time step become columns.
 
   The metadata of the table holds what GDELT says about the query: read the
   title with `metadata(table, "title")` and the length of a time step with
@@ -697,7 +712,7 @@ with one row per series and time step.
 
 ### Returns
 - `DataFrame`: the columns `series`, `date`, and `value` of [`process_timeline_response_dataframe`](@ref), where `value` is the number of articles that match the query in the time step, and the column:
-    - `norm::Float64`: the number of all the articles that GDELT monitored in the time step.
+    - `norm`: the total number of articles GDELT monitored in the time step as a `Float64`, or `missing` when GDELT omits the count.
 
 ### Throws
 - `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
@@ -752,7 +767,7 @@ one row per tone bin.
 """
 function process_tonechart_response_dataframe(model::Type, body::String)::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
 
     return _entries_table(_json_list(payload, "tonechart"), _GDELT_TONECHART_COLUMNS);
 end
@@ -778,7 +793,7 @@ Turn a word cloud of a query API into a table with one row per word.
 """
 function process_wordcloud_response_dataframe(model::Type, body::String)::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
     table = _entries_table(_json_list(payload, "wordcloud"), _GDELT_WORDCLOUD_COLUMNS);
 
     return _note_query_details!(table, payload);
@@ -862,6 +877,10 @@ into a table with one row per clip.
 - `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors.
 """
 function process_clips_response_dataframe(model::Type, body::String)::DataFrame
+
+    if (model !== MyGdeltTelevisionClipGalleryEndpointModel && model !== MyGdeltTelevisionAIClipGalleryEndpointModel)
+        throw(ArgumentError("a clip response requires a television ClipGallery model, got $(model)"));
+    end
 
     return _list_table(model, body);
 end
@@ -987,7 +1006,7 @@ topic as the JSON parser reads it.
 """
 function process_trending_topics_response_dataframe(model::Type, body::String)::DataFrame
 
-    payload = _json_body(model, body);
+    payload = _ordered_json_body(body);
 
     table = DataFrame("list" => String[], "station" => Union{Missing,String}[], "topic" => Any[]);
     for list ∈ _GDELT_TRENDING_LISTS
@@ -1035,11 +1054,10 @@ coordinates and its properties.
 - `DataFrame`: one row per record, with the columns:
     - `longitude::Float64`: the longitude of the location, in degrees.
     - `latitude::Float64`: the latitude of the location, in degrees.
-    - `urlpubtimedate::DateTime`: when GDELT saw the article of the record, in UTC, rounded to 15 minutes. GDELT writes this property into every record.
+    - `urlpubtimedate`: when GDELT saw the article, as a UTC `DateTime` rounded to 15 minutes, or `missing` when the feature omits this property.
     - one column for each other property of the records, under the name that GDELT gives the property, in the order of GDELT's answer. The `outputfields` and the `outputtype` of the request decide the properties, e.g. `name` and `url`. A column of text is a `String` column and a column of numbers is an `Int64` or a `Float64` column. A record that lacks a property has `missing` in the column of the property.
 
-  An answer with no records gives a table with no rows and the two columns
-  `longitude` and `latitude`.
+  An answer with no records has the columns `longitude`, `latitude`, and `urlpubtimedate`.
 
 ### Throws
 - `GdeltError`: when `body` is not a JSON object, which is how GDELT reports some errors, when a record has no coordinates, or when a `urlpubtimedate` is not a time.
@@ -1050,8 +1068,8 @@ function process_geojson_response_dataframe(model::Type, body::String)::DataFram
     payload = _ordered_json_body(body);
 
     # one row per record: the coordinates, then the properties -
-    keys_seen = String[];                   # the columns, in the order first seen
-    values = Dict{String,Vector{Any}}();    # the values of each column, one per row
+    keys_seen = ["longitude", "latitude", "urlpubtimedate"];
+    values = Dict{String,Vector{Any}}("longitude" => Any[], "latitude" => Any[], "urlpubtimedate" => Any[]);
     rows = 0;
     for feature ∈ _json_list(payload, "features")
 
@@ -1069,9 +1087,9 @@ function process_geojson_response_dataframe(model::Type, body::String)::DataFram
         _add_record!(keys_seen, values, record, rows);
     end
 
-    # an answer with no records: the two columns of the coordinates, and no rows -
+    # coordinates and publication time keep their types on an empty answer -
     if (rows == 0)
-        return DataFrame("longitude" => Float64[], "latitude" => Float64[]);
+        return DataFrame("longitude" => Float64[], "latitude" => Float64[], "urlpubtimedate" => DateTime[]);
     end
 
     table = DataFrame();
@@ -1080,9 +1098,7 @@ function process_geojson_response_dataframe(model::Type, body::String)::DataFram
     end
 
     # the time of each record, which GDELT writes as text -
-    if (in("urlpubtimedate", keys_seen) == true)
-        table[!, "urlpubtimedate"] = _datetime_column(table[!, "urlpubtimedate"], "urlpubtimedate");
-    end
+    table[!, "urlpubtimedate"] = _datetime_column(table[!, "urlpubtimedate"], "urlpubtimedate");
 
     return table;
 end
@@ -1104,7 +1120,10 @@ Turn a GDELT file list into a table with one row per file.
     - `size::Union{Missing,Int64}`: the size of the file in bytes, or `missing` when the list does not give sizes.
     - `md5::Union{Missing,String}`: the MD5 hash of the file, or `missing` when the list does not give hashes.
 
-  A line that does not name a file is skipped.
+  Individual lines that do not name a file are skipped.
+
+### Throws
+- `GdeltError`: when a nonblank inventory contains no recognizable file entries.
 """
 function process_file_list_response_dataframe(model::Type, body::String)::DataFrame
 
@@ -1196,20 +1215,28 @@ Turn a GDELT 1.0 events file into a table with one row per event.
 - `body::Vector{UInt8}`: the response body, a zip that holds one tab-delimited file.
 
 ### Returns
-- `DataFrame`: one row per event. The file of a day gives the 58 columns of [`GDELT_V1_EVENT_COLUMNS`](@ref). The file of a month or of a year has no `SOURCEURL`, and gives the first 57 columns. The handler tells the two apart by the number of fields in the first row. A column that holds a number is `Union{Missing,Int64}` or `Union{Missing,Float64}`, and every other column is a `String`.
+- `DataFrame`: one row per event. The file of a day gives the 58 columns of [`GDELT_V1_EVENT_COLUMNS`](@ref). The file of a month or of a year has no `SOURCEURL`, and gives the first 57 columns. The ZIP entry name identifies a daily, monthly, or annual export. A column that holds a number is `Union{Missing,Int64}` or `Union{Missing,Float64}`, and every other column is a `String`.
 
-  A row with another number of fields than the first row is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+  A row with the wrong number of fields for the archive is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
 
 ### Throws
 - `ArgumentError`: when `body` is a zip that does not hold one file.
 """
 function process_v1_events_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
 
-    text = _valid_text(_unzip_single(body));
+    reader = ZipReader(body);
+    name = _single_entry_name(reader);
+    text = _valid_text(zip_readentry(reader, name));
 
-    # a file of a month or of a year has 57 fields in a row: no SOURCEURL -
+    # a daily export includes SOURCEURL, and the older monthly and annual files omit it -
+    width = 58;
+    if (occursin(r"^(?:[0-9]{4}|[0-9]{6})\.csv$"i, basename(name)) == true)
+        width = 57;
+    elseif (occursin(r"^[0-9]{8}\.export\.csv$"i, basename(name)) == false)
+        width = _archive_width(text, (58, 57));
+    end
     columns = GDELT_V1_EVENT_COLUMNS;
-    if (_field_count(text) == length(GDELT_V1_EVENT_COLUMNS) - 1)
+    if (width == 57)
         columns = GDELT_V1_EVENT_COLUMNS[1:(end - 1)];
     end
     table = _tabbed_table(text, columns);
@@ -1281,7 +1308,7 @@ Turn a JSON-lines file of a GDELT dataset into a table with one row per line.
 ### Returns
 - `DataFrame`: one row per line of the file, and one column per key, in the order in which the keys first appear in the file. So the keys of the file are the names of the columns, and the docstring of each model lists them.
 
-  A row has `missing` in the column of a key that its line lacks, and in the column of a key whose value is `null`. A column whose values are all text is `String`, a column of whole numbers is `Int64`, a column of other numbers is `Float64`, and a column of `true` and `false` is `Bool`, each joined with `Missing` when a row lacks the value. A nested value, a list or an object, is kept as the JSON parser read it, in a column of the type `Any`.
+  A row has `missing` in the column of a key that its line lacks, and in the column of a key whose value is `null`. A column whose values are all text is `String`, a column of whole numbers is `Int64`, a column of other numbers is `Float64` when conversion preserves each integer, and a column of `true` and `false` is `Bool`, each joined with `Missing` when a row lacks the value. A nested value, a list or an object, is kept as the JSON parser read it, in a column of the type `Any`.
 
   A line that is not a JSON object is left out, and `metadata(table, "malformed_rows")` gives the number of such lines. A file with no lines gives a table with no rows and no columns. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
 """
@@ -1325,18 +1352,20 @@ Turn a file of the Visual Global Knowledge Graph (VGKG) into a table with one ro
 - `body::Vector{UInt8}`: the response body, a gzipped tab-delimited file with no header row.
 
 ### Returns
-- `DataFrame`: one row per image, with the 12 columns of [`GDELT_VISUAL_GKG_COLUMNS`](@ref). A file from before the evening of 2016-02-12 has 9 fields in a row, and gives the first 9 columns. The handler tells the two apart by the number of fields in the first row. The column `DATE` is `Union{Missing,Int64}`. Every other column is a `String`, and a column that holds a delimited list, e.g. `Labels`, stays as GDELT wrote it.
+- `DataFrame`: one row per image, with the columns of [`GDELT_VISUAL_GKG_COLUMNS`](@ref) present in the archive. The earliest layout has nine columns through `OCR`. The 11-column layout adds `LangHints` and `RawJSON`. The 12-column layout also includes `WidthHeight` before `RawJSON`. The most common supported row width determines the layout. The column `DATE` is `Union{Missing,Int64}`. Every other column is a `String`, and a column that holds a delimited list, e.g. `Labels`, stays as GDELT wrote it.
 
-  A row with another number of fields than the first row is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
+  A row with the wrong number of fields for the archive is left out, and `metadata(table, "malformed_rows")` gives the number of such rows. Bytes that are not valid UTF-8 are replaced by `'\ufffd'`.
 """
 function process_visual_gkg_file_response_dataframe(model::Type, body::Vector{UInt8})::DataFrame
 
     text = _valid_text(_gunzip(body));
 
-    # an early file has 9 fields in a row: no LangHints, WidthHeight, or RawJSON -
+    width = _archive_width(text, (12, 11, 9));
     columns = GDELT_VISUAL_GKG_COLUMNS;
-    if (_field_count(text) == 9)
+    if (width == 9)
         columns = GDELT_VISUAL_GKG_COLUMNS[1:9];
+    elseif (width == 11)
+        columns = vcat(GDELT_VISUAL_GKG_COLUMNS[1:10], ["RawJSON"]);
     end
     table = _tabbed_table(text, columns);
 

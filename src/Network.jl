@@ -17,7 +17,7 @@
 # =============================================================================
 # --- PRIVATE METHODS BELOW HERE ------------------------------------------------------------------------------- #
 
-# the time of the last request to each paced host, in seconds since the epoch, keyed by "host:port" -
+# the time of the last request to each paced host, in seconds on the monotonic clock -
 const _LAST_REQUEST_TIME = Dict{String,Float64}();
 
 # one request at a time reads and sets the time of the last request -
@@ -29,24 +29,36 @@ const _MESSAGE_LENGTH = 300;
 """
     _host_key(address::String) -> String
 
-The host and the port of an address, as `"host:port"`, e.g.
-`"api.gdeltproject.org:"` for `https://api.gdeltproject.org/api/v2/doc/doc`.
-The pacing clock is kept for each such key.
+The pacing key for an address. Case, a final DNS dot, and an explicit default
+port do not distinguish hosts. All addresses of GDELT's query host share one
+clock, including redirects from a different host.
 """
 function _host_key(address::String)::String
 
     uri = HTTP.URI(address);
+    host = rstrip(lowercase(uri.host), '.');
+    if (host == "api.gdeltproject.org")
+        return host;
+    end
 
-    return "$(uri.host):$(uri.port)";
+    port = uri.port;
+    if (isempty(port) == true)
+        if (lowercase(uri.scheme) == "https")
+            port = "443";
+        elseif (lowercase(uri.scheme) == "http")
+            port = "80";
+        end
+    end
+
+    return "$(host):$(port)";
 end
 
 """
     _pace!(client::GdeltClient, request_url::String) -> Nothing
 
-Wait until `client.min_interval_seconds` have passed since the last request to
-the host of the query APIs, and record the time of this request. The function
-returns at once when `request_url` is on any other host, e.g. the host of the
-files.
+Space requests to the configured query host by `client.min_interval_seconds`.
+Every request to GDELT’s public query host observes at least five seconds,
+including a redirect from another host. File hosts use no pacing interval.
 
 A task that waits holds the lock, so that two tasks in one Julia session send
 their requests one interval apart and not at the same moment.
@@ -55,7 +67,10 @@ function _pace!(client::GdeltClient, request_url::String)::Nothing
 
     # only the host of the query APIs is paced -
     host = _host_key(request_url);
-    if (host != _host_key(client.api_base_url))
+    interval = client.min_interval_seconds;
+    if (host == _host_key(GDELT_API_BASE_URL))
+        interval = max(5.0, interval);
+    elseif (host != _host_key(client.api_base_url))
         return nothing;
     end
 
@@ -63,14 +78,14 @@ function _pace!(client::GdeltClient, request_url::String)::Nothing
     try
 
         # sleep for what is left of the interval -
-        last_request_time = get(_LAST_REQUEST_TIME, host, 0.0);
-        wait_seconds = last_request_time + client.min_interval_seconds - time();
+        last_request_time = get(_LAST_REQUEST_TIME, host, -Inf);
+        wait_seconds = last_request_time + interval - time_ns() / 1.0e9;
         if (wait_seconds > 0.0)
             sleep(wait_seconds);
         end
 
         # this request is now the last request to the host -
-        _LAST_REQUEST_TIME[host] = time();
+        _LAST_REQUEST_TIME[host] = time_ns() / 1.0e9;
     finally
         unlock(_PACE_LOCK);
     end
@@ -96,34 +111,40 @@ function _root_cause(exception)
 end
 
 """
-    _send(request_url::String, request_headers::Vector{Pair{String,String}},
-        timeout_seconds::Int, path::Union{Nothing,String}) -> HTTP.Response
+    _send(client::GdeltClient, request_url::String, request_headers, path) -> HTTP.Response
 
-Send one HTTP GET to `request_url`, and return the response. The HTTP library
-does not throw for a status and does not retry, because [`_http_get`](@ref)
-handles the status and the retries.
-
-With a `path`, the HTTP library writes the response body to the file at `path`
-as the body arrives, so that a large GDELT file is never held in memory. The
-file is replaced by each call.
+Send the GET and follow up to three redirects. Each hop passes through the
+pacing clock. A streamed hop opens its output file afresh so only the final
+body reaches the caller.
 """
-function _send(request_url::String, request_headers::Vector{Pair{String,String}},
-    timeout_seconds::Int, path::Union{Nothing,String})::HTTP.Response
+function _send(client::GdeltClient, request_url::String, request_headers::Vector{Pair{String,String}},
+    path::Union{Nothing,String})::HTTP.Response
 
-    # the body in memory -
-    if (isnothing(path) == true)
-        return HTTP.get(request_url, request_headers; status_exception = false,
-            retry = false, redirect = true, readtimeout = timeout_seconds);
+    timeout = ceil(Int, client.timeout_seconds);
+    address = request_url;
+    for hop ∈ 0:3
+        _pace!(client, address);
+        sink = nothing;
+        if (isnothing(path) == false)
+            sink = open(path, "w");
+        end
+        response = try
+            HTTP.get(address, request_headers; status_exception = false, retry = false, redirect = false,
+                connect_timeout = timeout, readtimeout = timeout, response_stream = sink);
+        finally
+            if (isnothing(sink) == false)
+                close(sink);
+            end
+        end
+
+        location = HTTP.header(response, "Location");
+        if (HTTP.isredirect(response) == false || isempty(location) == true || hop == 3)
+            return response;
+        end
+        address = string(HTTP.resolvereference(HTTP.URI(address), location));
     end
 
-    # the body in a file -
-    sink = open(path, "w");
-    try
-        return HTTP.get(request_url, request_headers; status_exception = false,
-            retry = false, redirect = true, readtimeout = timeout_seconds, response_stream = sink);
-    finally
-        close(sink);
-    end
+    throw(GdeltError(nothing, request_url, "redirect limit exceeded"));
 end
 
 """
@@ -165,7 +186,7 @@ back. The wait before each retry is the next entry of
 - `path::Union{Nothing,String}`: a file to write the response body to. The default, `nothing`, keeps the body in memory.
 
 ### Returns
-- `Vector{UInt8}`: the response body, when the status is from `200` to `299`. With a `path` the body is in the file, and the function returns no bytes.
+- `Vector{UInt8}`: the response body, for a complete HTTP `200` response. With a `path` the body is in the file, and the function returns no bytes.
 
 ### Throws
 - `GdeltError`: when the last try fails. The `status` field holds the HTTP status, or `nothing` when no response came back.
@@ -175,24 +196,28 @@ function _http_get(client::GdeltClient, request_url::String,
     path::Union{Nothing,String} = nothing)::Vector{UInt8}
 
     request_headers = ["User-Agent" => client.user_agent];
-    timeout_seconds = ceil(Int, client.timeout_seconds);
     number_of_retries = length(client.retry_wait_seconds);
 
     for attempt ∈ 1:(number_of_retries + 1)
-
-        # wait for our turn on the host of the query APIs -
-        _pace!(client, request_url);
 
         # send the request -
         response = nothing;
         failure = nothing;
         try
-            response = _send(request_url, request_headers, timeout_seconds, path);
+            response = _send(client, request_url, request_headers, path);
         catch exception
 
             # an interrupt is the user stopping the call, not a network failure -
             cause = _root_cause(exception);
             if (isa(cause, InterruptException) == true)
+                throw(cause);
+            end
+
+            # open, close, and other local errors cannot be fixed by sending another GET -
+            if (isa(exception, Union{HTTP.ConnectError,HTTP.RequestError,HTTP.TimeoutError}) == false)
+                rethrow();
+            end
+            if (isa(exception, HTTP.RequestError) == true && isa(cause, SystemError) == true)
                 throw(cause);
             end
 
@@ -203,12 +228,16 @@ function _http_get(client::GdeltClient, request_url::String,
 
         if (isnothing(response) == false)
 
-            # a status from 200 to 299 is a successful call -
-            if (200 <= response.status < 300)
+            # the client requests a complete representation on every GET -
+            if (response.status == 200 && isempty(HTTP.header(response, "Content-Range")) == true)
                 if (isnothing(path) == true)
                     return response.body;
                 end
                 return UInt8[];
+            end
+
+            if (200 <= response.status < 300)
+                throw(GdeltError(Int(response.status), request_url, "the GET did not return a complete response"));
             end
 
             # GDELT answered with an error. Only a 429 and a server error are worth another try -
@@ -284,8 +313,8 @@ function _joined_list_body(client::GdeltClient, request_url::String)::String
     # the folder of the two lists, with its last slash -
     folder_url = request_url[1:(end - length("md5sums"))];
 
-    md5_text = String(_http_get(client, request_url));
-    size_text = String(_http_get(client, folder_url * "filesizes"));
+    md5_text = _valid_text(_http_get(client, request_url));
+    size_text = _valid_text(_http_get(client, folder_url * "filesizes"));
 
     return _joined_list_text(md5_text, size_text, folder_url);
 end
@@ -293,11 +322,11 @@ end
 """
     _assert_fits_in_memory(model::AbstractGdeltEndpointModel) -> Nothing
 
-Refuse the one GDELT file that is too large for a table in memory: the GDELT
-1.0 events file of all years, which is 1.1 GB.
+Refuse the GDELT 1.0 events archive of all years and monthly Geographic Graph
+archives before a request can load the compressed file into memory.
 
 ### Throws
-- `ArgumentError`: when `model` describes that file. The message says to use the `download` method.
+- `ArgumentError`: when `model` selects either oversized archive. The message gives the call to save the archive.
 """
 function _assert_fits_in_memory(model::AbstractGdeltEndpointModel)::Nothing
 
@@ -306,62 +335,51 @@ function _assert_fits_in_memory(model::AbstractGdeltEndpointModel)::Nothing
             "a table in memory. Save the file with download(client, model, directory)."));
     end
 
+    if (isa(model, MyGdeltGeographicGraphFileEndpointModel) == true && length(model.date) == 6)
+        throw(ArgumentError("monthly Geographic Graph archives are typically 15–20 GB compressed. " *
+            "Save the file with download(client, model, directory)."));
+    end
+
     return nothing;
 end
 
 """
-    _line_in_window(line::AbstractString, start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime}) -> Bool
+    _windowed_list(client::GdeltClient, model, handler)
 
-Whether a line of a file list names a file whose time is `start` or later and
-`stop` or earlier. An end that is `nothing` is open. With both ends open every
-line is in the window.
+Download the inventory to a temporary file. The default file-list handler
+parses one line at a time into the result table. A custom handler receives
+the matching lines as one string.
 """
-function _line_in_window(line::AbstractString, start::Union{Nothing,DateTime},
-    stop::Union{Nothing,DateTime})::Bool
-
-    if (isnothing(start) == true && isnothing(stop) == true)
-        return true;
-    end
-
-    # a line that names no file is in no window -
-    entry = _file_list_entry(line);
-    if (isnothing(entry) == true)
-        return false;
-    end
-
-    if (isnothing(start) == false && entry.time < start)
-        return false;
-    end
-
-    if (isnothing(stop) == false && entry.time > stop)
-        return false;
-    end
-
-    return true;
-end
-
-"""
-    _windowed_list_body(client::GdeltClient, model::AbstractGdeltFileListEndpointModel) -> String
-
-The lines of a long file list that are in the window of `model`, joined into
-one text. The list is saved to a temporary file and read line by line, so that
-a list of 130 MB never becomes a text of 130 MB in memory. The temporary file
-is deleted before the function returns.
-"""
-function _windowed_list_body(client::GdeltClient, model::AbstractGdeltFileListEndpointModel)::String
+function _windowed_list(client::GdeltClient, model::AbstractGdeltFileListEndpointModel, handler::Function)
 
     directory = mktempdir();
     try
         path = download(client, model, directory);
-
-        lines = String[];
-        for line ∈ eachline(path)
-            if (_line_in_window(line, model.start, model.stop) == true)
-                push!(lines, line);
+        file = open(path, "r");
+        try
+            if (handler === _default_handler || handler === process_file_list_response_dataframe)
+                return _file_list_table(eachline(file), model.start, model.stop);
             end
-        end
 
-        return join(lines, "\n");
+            # custom handlers take the selected lines as text, without a trailing newline -
+            buffer = IOBuffer();
+            for raw_line ∈ eachline(file)
+                line = _valid_text(Vector{UInt8}(raw_line));
+                if (isnothing(model.start) == false || isnothing(model.stop) == false)
+                    entry = _file_list_entry(line);
+                    if (isnothing(entry) == true || _in_file_window(entry.time, model.start, model.stop) == false)
+                        continue;
+                    end
+                end
+                if (position(buffer) > 0)
+                    write(buffer, '\n');
+                end
+                write(buffer, line);
+            end
+            return handler(typeof(model), String(take!(buffer)));
+        finally
+            close(file);
+        end
     finally
         rm(directory; recursive = true, force = true);
     end
@@ -391,7 +409,7 @@ is sent again after a wait.
 - The value that `handler` returns: a `DataFrame` with one row per record, for the default handler.
 
 ### Throws
-- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses, and for the GDELT 1.0 events file of all years, which is 1.1 GB: save that file with the `download` method.
+- `ArgumentError`: when a field of `model` holds a value that the `build` method of the model refuses, or when the archive is the GDELT 1.0 events file of all years or a monthly Geographic Graph file. Save those archives with the `download` method.
 - `GdeltError`: when the request fails, or when GDELT answers HTTP `200` with an error message in place of a result.
 
 ### Example
@@ -407,26 +425,24 @@ function api(client::GdeltClient, model::AbstractGdeltEndpointModel;
     # the address of the request, which also checks the model -
     request_url = url(client, model);
 
-    # one file is too large for a table -
+    # check the archive size before sending the request -
     _assert_fits_in_memory(model);
 
-    # make the request. The body of a packed file stays bytes, the body of a
-    # long file list is cut to the window of the model, the two lists of a
-    # GDELT 1.0 folder are joined into one, and any other body is text -
-    body = nothing;
-    if (_is_binary(typeof(model)) == true)
-        body = _http_get(client, request_url);
-    elseif (_is_windowed_list(typeof(model)) == true)
-        body = _windowed_list_body(client, model);
-    elseif (_is_joined_list(typeof(model)) == true)
-        body = _joined_list_body(client, request_url);
-    else
-        body = String(_http_get(client, request_url));
-    end
-
-    # process the response. A handler that finds an error message in the body
-    # does not know the address, so the address is filled in here -
+    # a handler error carries the address of the request that supplied its body -
     try
+        if (_is_windowed_list(typeof(model)) == true)
+            return _windowed_list(client, model, handler);
+        end
+
+        body = nothing;
+        if (_is_binary(typeof(model)) == true)
+            body = _http_get(client, request_url);
+        elseif (_is_joined_list(typeof(model)) == true)
+            body = _joined_list_body(client, request_url);
+        else
+            body = _valid_text(_http_get(client, request_url));
+        end
+
         return handler(typeof(model), body);
     catch exception
         if (isa(exception, GdeltError) == true && isempty(exception.url) == true)
@@ -444,10 +460,8 @@ Save the GDELT file, or the file list, that `model` describes into `directory`,
 as GDELT sent it, and return the path of the saved file. The file keeps the
 name that it has on GDELT's server, e.g. `20261212141500.gkg.csv.zip`.
 
-Use the `download` method to keep a file, and for a file that is too large for
-a table in memory. The body is written to disk as it arrives. The file is
-written under a name that ends with `.part` and renamed when the download is
-complete, so that a download that fails leaves no file that looks complete.
+Each download streams the response into its own temporary file in `directory`.
+A complete HTTP `200` response replaces the destination in a single rename.
 
 ### Arguments
 - `client::GdeltClient`: the client, which holds the host of the files and the request settings.
@@ -478,12 +492,13 @@ function Base.download(client::GdeltClient,
     # the file keeps its name -
     mkpath(directory);
     path = joinpath(directory, _file_name(request_url));
-    part_path = path * ".part";
+    part_path, file = mktemp(directory; cleanup = false);
 
-    # write to the .part name, and rename when the body is complete -
+    # only this transfer owns the temporary path -
     try
+        close(file);
         _http_get(client, request_url, part_path);
-        mv(part_path, path; force = true);
+        Base.Filesystem.rename(part_path, path);
     finally
         rm(part_path; force = true);
     end

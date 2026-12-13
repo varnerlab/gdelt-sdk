@@ -7,7 +7,8 @@
 # Every model of the DOC 2.0 API holds the search query and the search window.
 # The window is named in one of two ways: a timespan that counts back from now,
 # e.g. "1d", or a startdatetime and an enddatetime, each a time stamp of 14
-# digits in UTC. With neither, DOC 2.0 searches the last 3 months.
+# digits in UTC. GDELT documents explicit windows starting in January 2017.
+# Non-timeline modes use the final three months of the requested window.
 #
 # DOC 2.0 has two more modes, ArtGallery and ImageGallery, which have no model
 # here. GDELT answers those two modes with a web page only ("Article Gallery
@@ -25,7 +26,7 @@ This endpoint returns the list of the news articles that match a query, one row 
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`. The query takes keywords, quoted phrases, `OR` inside parentheses, and the operators of the DOC 2.0 API.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of articles to return, between `1` and `250`. GDELT returns `75` when it is left out. Optional; `nothing` leaves it out of the request.
@@ -57,11 +58,11 @@ This endpoint returns the images of the articles that match a query, for the ima
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of images to return, between `1` and `250`. GDELT returns `75` when it is left out. Optional; `nothing` leaves it out of the request.
-- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
+- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
 - `MyGdeltDocImageCollageEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -89,11 +90,11 @@ This endpoint returns the images of the `ImageCollage` mode, and for each image 
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of images to return, between `1` and `250`. GDELT returns `75` when it is left out. Optional; `nothing` leaves it out of the request.
-- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
+- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
 - `MyGdeltDocImageCollageInfoEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -121,11 +122,11 @@ This endpoint returns the images that the articles that match a query name for s
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of images to return, between `1` and `250`. GDELT returns `75` when it is left out. Optional; `nothing` leaves it out of the request.
-- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, `"toneasc"`, or `"hybridrel"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
+- `sort::Union{Nothing,String}`: the order of the images: `"datedesc"`, `"dateasc"`, `"tonedesc"`, or `"toneasc"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
 - `MyGdeltDocImageCollageShareEndpointModel()`: returns an empty instance. Use the [`build`](@ref) method,
@@ -153,7 +154,7 @@ This endpoint returns the volume of the news coverage that matches a query over 
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -183,7 +184,7 @@ This endpoint returns the number of articles that match a query in each time ste
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -213,7 +214,7 @@ This endpoint returns the volume timeline of the `TimelineVol` mode, with the mo
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -243,7 +244,7 @@ This endpoint returns the average tone of the news coverage that matches a query
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -273,7 +274,7 @@ This endpoint returns the volume of the news coverage that matches a query over 
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -303,7 +304,7 @@ This endpoint returns the volume of the news coverage that matches a query over 
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
@@ -333,7 +334,7 @@ This endpoint returns a histogram of the tone of the articles that match a query
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 
@@ -359,13 +360,12 @@ end
 Endpoint model for the `WordCloudImageTags` mode of the GDELT DOC 2.0 API, `GET /api/v2/doc/doc`.
 This endpoint returns the tags that the GDELT Visual Global Knowledge Graph (VGKG) gave most often to the images of the articles that match a query.
 
-On 2026-12-12 GDELT answered this mode with no tags. The mode reads the images
-that the VGKG processed, the newest file of the VGKG is of 2022-02-22, and the
-DOC 2.0 API searches the last 3 months.
+The query for the week ending 2026-12-12 returned no tags. The newest file in
+the Visual Global Knowledge Graph inventory is dated 2022-02-22.
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 
@@ -391,13 +391,12 @@ end
 Endpoint model for the `WordCloudImageWebTags` mode of the GDELT DOC 2.0 API, `GET /api/v2/doc/doc`.
 This endpoint returns the tags that web pages gave most often to the images of the articles that match a query.
 
-On 2026-12-12 GDELT answered this mode with no tags. The mode reads the images
-that the GDELT Visual Global Knowledge Graph (VGKG) processed, the newest file of the VGKG is of 2022-02-22, and the
-DOC 2.0 API searches the last 3 months.
+The query for the week ending 2026-12-12 returned no tags. The newest file in
+the Visual Global Knowledge Graph inventory is dated 2022-02-22.
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"\\"federal reserve\\""`, or `"inflation sourcecountry:US"`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"`, `"24H"`, `"1d"`, `"1week"`, or `"3months"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 
@@ -432,7 +431,7 @@ This endpoint returns the news articles that hold a sentence that matches a quer
 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"`, `"inflation domain:reuters.com"`, or `"(inflation OR prices)"`. The query takes keywords, quoted phrases, `OR` inside parentheses, a minus sign that excludes a term, and the operators `domain:`, `domainis:`, `near<n>:`, and `repeat<n>:`.
-- `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `min`, `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, or `months`, e.g. `"1d"`. Optional; `nothing` leaves it out of the request.
+- `timespan::Union{Nothing,String}`: how far back from now to search: a positive duration of at least 15 minutes, e.g. `"15min"` or `"24H"`. Optional; `nothing` leaves it out of the request.
 - `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of sentences to return, between `1` and `200`. GDELT returns `75` when it is left out. Optional; `nothing` leaves it out of the request.
@@ -482,8 +481,9 @@ This endpoint returns the clips that match a query best, one row per clip, with 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
+- `timezoneadj::Union{Nothing,String}`: the UTC offset for the search window and clip times, e.g. `"-05:00"`. The default is UTC.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `maxrecords::Union{Nothing,Int64}`: the largest number of clips to return, between `1` and `3000`. Optional; `nothing` leaves it out of the request.
 - `sort::Union{Nothing,String}`: the order of the clips: `"datedesc"` or `"dateasc"`. GDELT sorts by relevance when it is left out. Optional; `nothing` leaves it out of the request.
@@ -502,6 +502,7 @@ mutable struct MyGdeltTelevisionClipGalleryEndpointModel <: AbstractGdeltTelevis
     last24::Union{Nothing,Bool}
     maxrecords::Union{Nothing,Int64}
     sort::Union{Nothing,String}
+    timezoneadj::Union{Nothing,String}
 
     # methods -
     MyGdeltTelevisionClipGalleryEndpointModel() = new(); # empty, the build method sets the fields
@@ -516,8 +517,8 @@ This endpoint returns the share of each television show in the clips that match 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
@@ -554,8 +555,8 @@ This endpoint returns how much of the airtime of each station of a query matches
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
@@ -611,13 +612,13 @@ This endpoint returns how much of the airtime of each station of a query matches
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
-- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
+- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
 - `timezoneadj::Union{Nothing,String}`: the time zone of the search window and of the times in the answer, as an offset from UTC, e.g. `"-05:00"` or `"+05:30"`. With this field the times in the table are times of that zone. GDELT uses UTC when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
@@ -651,13 +652,13 @@ This endpoint returns the airtime that matches a query in each hour of each day 
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
-- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
+- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
 - `timezoneadj::Union{Nothing,String}`: the time zone of the search window and of the times in the answer, as an offset from UTC, e.g. `"-05:00"` or `"+05:30"`. With this field the times in the table are times of that zone. GDELT uses UTC when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
@@ -691,13 +692,13 @@ This endpoint returns the timeline of the `TimelineVol` mode. GDELT's web page d
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
-- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
+- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
 - `timezoneadj::Union{Nothing,String}`: the time zone of the search window and of the times in the answer, as an offset from UTC, e.g. `"-05:00"` or `"+05:30"`. With this field the times in the table are times of that zone. GDELT uses UTC when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
@@ -731,13 +732,13 @@ This endpoint returns the number of clips that the archive holds of each station
 ### Fields
 - `query::String`: the search query, e.g. `"inflation"` or `"inflation station:CNN"`. The query searches the closed captions of the broadcasts, and takes keywords, quoted phrases, `OR` inside parentheses, and the operators `station:`, `show:`, and `context:`.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. On 2026-12-12 the newest broadcast of the archive that the TV 2.0 API searches was of 2024-10-10, so a timespan that started after that day found no broadcast. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The oldest broadcast of the archive is of 2009-06-04. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
-- `datanorm::Union{Nothing,String}`: the unit of the values: `"perc"` for the percent of the monitored airtime of a station, or `"raw"` for the number of matching clips. GDELT returns percents when it is left out. Optional; `nothing` leaves it out of the request.
+- `datanorm::Union{Nothing,String}`: the normalization setting sent to GDELT. With the default setting this mode counts monitored 15-second clips per station and time step.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
-- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, between `1` and `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
+- `timelinesmooth::Union{Nothing,Int64}`: the number of time steps of the moving average that smooths the timeline, from `0` (unsmoothed) to `30`. GDELT does not smooth the timeline when it is left out. Optional; `nothing` leaves it out of the request.
 - `timezoneadj::Union{Nothing,String}`: the time zone of the search window and of the times in the answer, as an offset from UTC, e.g. `"-05:00"` or `"+05:30"`. With this field the times in the table are times of that zone. GDELT uses UTC when it is left out. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
@@ -848,7 +849,7 @@ Endpoint model for the `CapNlpEntityDetails` mode of the GDELT TV AI API, `GET /
 This endpoint returns the entities that the `capnlp:` operator of a TV AI query searches for, one row per entity, most frequent entity first. Each row holds the identifier to write after the operator.
 
 ### Fields
-- `maxrecords::Union{Nothing,Int64}`: the largest number of entities to return, `1` or more. Optional; `nothing` leaves it out of the request.
+- `maxrecords::Union{Nothing,Int64}`: the requested number of rows, at least `1`. GDELT can return more rows. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
 - `MyGdeltTelevisionAICapNlpEntityDetailsEndpointModel()`: returns an instance with no `maxrecords`, which is complete, because the one field of the model is optional.
@@ -906,8 +907,8 @@ This endpoint returns the share of each television show in the seconds of airtim
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -942,8 +943,8 @@ This endpoint returns the number of seconds of airtime of each station of a quer
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -997,8 +998,8 @@ This endpoint returns the number of seconds of airtime that match a query over t
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -1035,8 +1036,8 @@ This endpoint returns the seconds of airtime that match a query in each hour of 
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -1073,8 +1074,8 @@ This endpoint returns the timeline of the `TimelineVol` mode. GDELT's web page d
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -1111,8 +1112,8 @@ This endpoint returns the seconds of airtime that GDELT analyzed of each station
 ### Fields
 - `query::String`: the search query, e.g. `"ocr:\\"inflation\\" station:CNN"`. Each search term starts with the operator that says what the term searches: `asr:` the machine transcript, `cap:` the closed captions, `capnlp:` the entities of the closed captions, `ocr:` the text on the screen, or `visual:` the labels of the picture. The query also takes the operators `station:`, `show:`, and `dow:`, `OR` inside parentheses, and a minus sign that excludes a term.
 - `timespan::Union{Nothing,String}`: how far back from now to search: a whole number followed by `h`, `hours`, `d`, `days`, `w`, `weeks`, `m`, `months`, `y`, or `years`, e.g. `"3y"`. Optional; `nothing` leaves it out of the request.
-- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
-- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in UTC. Optional; `nothing` leaves it out of the request.
+- `startdatetime::Union{Nothing,String}`: the start of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). The TV AI API searches broadcasts from July 2010 on. Optional; `nothing` leaves it out of the request.
+- `enddatetime::Union{Nothing,String}`: the end of the search window, as 14 digits `yyyymmddHHMMSS` in the requested time zone (UTC by default). Optional; `nothing` leaves it out of the request.
 - `last24::Union{Nothing,Bool}`: The value `true` includes the broadcasts of the last 24 hours, which the Internet Archive may still be processing. The request then carries `last24=yes`. Optional; `nothing` and `false` leave it out of the request.
 - `datacomb::Union{Nothing,String}`: The value `"combined"` adds up the stations of the query into one series, which GDELT names `Combined`, and the value `"sep"` keeps one series for each station. GDELT keeps the stations apart when it is left out. Optional; `nothing` leaves it out of the request.
 - `dateres::Union{Nothing,String}`: the length of a time step: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`. GDELT takes `"hour"` for a search window of 7 days or less. When it is left out, GDELT picks the length from the length of the search window. Optional; `nothing` leaves it out of the request.
@@ -1147,7 +1148,7 @@ Endpoint model for the `VisualEntityDetails` mode of the GDELT TV AI API, `GET /
 This endpoint returns the labels that the `visual:` operator of a TV AI query searches for, one row per label, most frequent label first.
 
 ### Fields
-- `maxrecords::Union{Nothing,Int64}`: the largest number of labels to return, `1` or more. Optional; `nothing` leaves it out of the request.
+- `maxrecords::Union{Nothing,Int64}`: the requested number of rows, at least `1`. GDELT can return more rows. Optional; `nothing` leaves it out of the request.
 
 ### Constructors
 - `MyGdeltTelevisionAIVisualEntityDetailsEndpointModel()`: returns an instance with no `maxrecords`, which is complete, because the one field of the model is optional.

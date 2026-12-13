@@ -32,12 +32,24 @@ publishes holds one file.
 function _unzip_single(bytes::Vector{UInt8})::Vector{UInt8}
 
     reader = ZipReader(bytes);
+
+    return zip_readentry(reader, _single_entry_name(reader));
+end
+
+"""
+    _single_entry_name(reader::ZipReader) -> String
+
+Read the name of the only file in a GDELT ZIP archive. An archive with any
+other number of entries raises an `ArgumentError`.
+"""
+function _single_entry_name(reader::ZipReader)::String
+
     names = zip_names(reader);
     if (length(names) != 1)
         throw(ArgumentError("a GDELT zip holds one file, and this zip holds $(length(names))."));
     end
 
-    return zip_readentry(reader, names[1]);
+    return only(names);
 end
 
 """
@@ -164,21 +176,23 @@ function _parse_columns!(table::DataFrame, kinds::Dict{String,DataType})::DataFr
 end
 
 """
-    _field_count(text::String) -> Int
+    _archive_width(text::String, widths) -> Int
 
-The number of tab-delimited fields in the first line of `text` that is not
-blank, or `0` when `text` has no such line.
+Choose the supported row width found most often in a headerless archive. The
+order of `widths` breaks ties and supplies the schema of an empty file.
 """
-function _field_count(text::String)::Int
+function _archive_width(text::String, widths)::Int
 
+    counts = zeros(Int, length(widths));
     for line ∈ eachsplit(text, '\n')
-        row = rstrip(line, '\r');
-        if (isempty(row) == false)
-            return count(isequal('\t'), row) + 1;
+        width = count(isequal('\t'), line) + 1;
+        index = findfirst(isequal(width), widths);
+        if (isnothing(index) == false)
+            counts[index] += 1;
         end
     end
 
-    return 0;
+    return widths[argmax(counts)];
 end
 
 """
@@ -337,21 +351,63 @@ The table of a GDELT file list, with one row per file and the columns:
 - `size::Union{Missing,Int64}`: the size of the file in bytes, or `missing` when the list does not give sizes.
 - `md5::Union{Missing,String}`: the MD5 hash of the file, or `missing` when the list does not give hashes.
 
-A line that does not name a file is skipped.
+A nonempty list must contain at least one recognizable file. Individual
+damaged lines are skipped.
 """
 function _file_list_table(text::String)::DataFrame
 
+    return _file_list_table(eachsplit(text, '\n'), nothing, nothing);
+end
+
+"""
+    _file_list_table(lines, start, stop) -> DataFrame
+
+Parse the inventory once, keeping each file between the optional inclusive
+UTC bounds. The table is empty when every file falls outside the window.
+"""
+function _file_list_table(lines, start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime})::DataFrame
+
     table = DataFrame(time = DateTime[], url = String[], name = String[],
         size = Union{Missing,Int64}[], md5 = Union{Missing,String}[]);
-
-    for line ∈ eachsplit(text, '\n')
+    first_unrecognized = "";
+    has_file = false;
+    for line ∈ lines
         entry = _file_list_entry(line);
-        if (isnothing(entry) == false)
+        if (isnothing(entry) == true)
+            if (isempty(first_unrecognized) == true)
+                first_unrecognized = first(strip(line), _MESSAGE_LENGTH);
+            end
+            continue;
+        end
+        has_file = true;
+        if (_in_file_window(entry.time, start, stop) == true)
             push!(table, entry);
         end
     end
 
+    if (has_file == false && isempty(first_unrecognized) == false)
+        throw(GdeltError(200, "", "no file entries in the inventory: $(first_unrecognized)"));
+    end
+
     return table;
+end
+
+"""
+    _in_file_window(time::DateTime, start, stop) -> Bool
+
+Return whether a file time falls within the closed interval from `start` to
+`stop`. Either end can be `nothing` for an open bound.
+"""
+function _in_file_window(time::DateTime, start::Union{Nothing,DateTime}, stop::Union{Nothing,DateTime})::Bool
+
+    if (isnothing(start) == false && time < start)
+        return false;
+    end
+    if (isnothing(stop) == false && time > stop)
+        return false;
+    end
+
+    return true;
 end
 
 """
@@ -439,7 +495,8 @@ end
 The values of one column of a JSON-lines table, in a vector of the narrowest
 type that holds them. A column whose values are all text is `String`, and
 likewise for `Int64`, `Float64`, and `Bool`. A column that holds whole numbers
-and other numbers is `Float64`. The type is joined with `Missing` when a value
+and other numbers uses `Float64` when the conversion preserves every integer.
+Otherwise each value keeps its original numeric type. The type is joined with `Missing` when a value
 is `missing`. A column of nested values, of values of several kinds, or of
 `missing` alone stays a `Vector{Any}`.
 """
@@ -461,6 +518,11 @@ function _narrowed_column(values::Vector{Any})::Vector
     if (length(kinds) == 1)
         kind = only(kinds);
     elseif (kinds == Set{DataType}([Int64, Float64]))
+        for value ∈ values
+            if (isa(value, Int64) == true && Float64(value) != value)
+                return values;
+            end
+        end
         kind = Float64;
     end
 

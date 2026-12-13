@@ -18,27 +18,27 @@ import JSON
     @test_throws ArgumentError build(name, (timespan = "1d",))                             # query is required
     @test_throws ArgumentError build(name)                                                  # no data at all
     @test_throws ArgumentError build(name, (query = " ",))                                  # blank text
-    @test_throws ArgumentError build(name, (query = "x", limit = 5))                        # unknown key
-    @test_throws ArgumentError build(name, (query = "x", maxrecords = 251))                 # 1 to 250
-    @test_throws ArgumentError build(name, (query = "x", maxrecords = 0))
-    @test_throws ArgumentError build(name, (query = "x", maxrecords = "5"))                 # wrong type
-    @test_throws ArgumentError build(name, (query = "x", sort = "newest"))                  # not in the list
-    @test_throws ArgumentError build(name, (query = "x", timespan = "1year"))               # min, h, hours, d, days, w, weeks, m, months
-    @test_throws ArgumentError build(name, (query = "x", timespan = "d"))                   # no number
-    @test_throws ArgumentError build(name, (query = "x", startdatetime = "2026121"))        # 14 digits
-    @test_throws ArgumentError build(name, (query = "x", startdatetime = "20261301000000")) # month 13
-    @test_throws ArgumentError build(name, (query = "x", timespan = "1d", startdatetime = "20261201000000"))
-    @test_throws ArgumentError build(name, (query = "x", startdatetime = "20261202000000", enddatetime = "20261201000000"))
+    @test_throws ArgumentError build(name, (query = "news", limit = 5))                        # unknown key
+    @test_throws ArgumentError build(name, (query = "news", maxrecords = 251))                 # 1 to 250
+    @test_throws ArgumentError build(name, (query = "news", maxrecords = 0))
+    @test_throws ArgumentError build(name, (query = "news", maxrecords = "5"))                 # wrong type
+    @test_throws ArgumentError build(name, (query = "news", sort = "newest"))                  # not in the list
+    @test_throws ArgumentError build(name, (query = "news", timespan = "1year"))               # min, h, hours, d, days, w, weeks, m, months
+    @test_throws ArgumentError build(name, (query = "news", timespan = "d"))                   # no number
+    @test_throws ArgumentError build(name, (query = "news", startdatetime = "2026121"))        # 14 digits
+    @test_throws ArgumentError build(name, (query = "news", startdatetime = "20261301000000")) # month 13
+    @test_throws ArgumentError build(name, (query = "news", timespan = "1d", startdatetime = "20261201000000"))
+    @test_throws ArgumentError build(name, (query = "news", startdatetime = "20261202000000", enddatetime = "20261201000000"))
 
     # each unit of a timespan that DOC 2.0 takes -
     for unit ∈ ["min", "h", "hours", "d", "days", "w", "weeks", "m", "months"]
-        @test build(name, (query = "x", timespan = "15" * unit)).timespan == "15" * unit
+        @test build(name, (query = "news", timespan = "15" * unit)).timespan == "15" * unit
     end
 
     # url encodes the query, sets the mode and the format, and leaves out what is not set -
     client = GdeltClient();
     @test url(client, model) == "https://api.gdeltproject.org/api/v2/doc/doc?query=inflation&mode=artlist&format=json&timespan=1d&maxrecords=5&sort=datedesc"
-    @test url(client, build(name, (query = "x",))) == "https://api.gdeltproject.org/api/v2/doc/doc?query=x&mode=artlist&format=json"
+    @test url(client, build(name, (query = "news",))) == "https://api.gdeltproject.org/api/v2/doc/doc?query=news&mode=artlist&format=json"
 
     # a field that is changed after build is checked again by url -
     model.maxrecords = 1000;
@@ -160,33 +160,33 @@ const DOC_MODES = [
         @test url(client, model) == address * "?query=inflation&mode=$(row.mode)&format=json"
 
         # the search window -
-        windowed = build(name, (query = "x", startdatetime = "20261201000000", enddatetime = "20261202000000"));
-        @test url(client, windowed) == address * "?query=x&mode=$(row.mode)&format=json&startdatetime=20261201000000&enddatetime=20261202000000"
-        @test url(client, build(name, (query = "x", timespan = "6h"))) == address * "?query=x&mode=$(row.mode)&format=json&timespan=6h"
+        windowed = build(name, (query = "news", startdatetime = "20261201000000", enddatetime = "20261202000000"));
+        @test url(client, windowed) == address * "?query=news&mode=$(row.mode)&format=json&startdatetime=20261201000000&enddatetime=20261202000000"
+        @test url(client, build(name, (query = "news", timespan = "6h"))) == address * "?query=news&mode=$(row.mode)&format=json&timespan=6h"
 
         # what every mode refuses -
         @test_throws ArgumentError build(name)                                            # query is required
-        @test_throws ArgumentError build(name, (query = "x", limit = 5))                  # unknown key
-        @test_throws ArgumentError build(name, (query = "x", timespan = "1year"))         # not a DOC 2.0 unit
-        @test_throws ArgumentError build(name, (query = "x", timespan = "1d", enddatetime = "20261201000000"))
+        @test_throws ArgumentError build(name, (query = "news", limit = 5))                  # unknown key
+        @test_throws ArgumentError build(name, (query = "news", timespan = "1year"))         # not a DOC 2.0 unit
+        @test_throws ArgumentError build(name, (query = "news", timespan = "1d", enddatetime = "20261201000000"))
         @test_throws ArgumentError url(client, name())                                    # never built
 
         # the fields of the group of the mode, and the fields of the other groups -
         if (row.group == :list)
-            listed = build(name, (query = "x", maxrecords = 5, sort = "dateasc"));
-            @test url(client, listed) == address * "?query=x&mode=$(row.mode)&format=json&maxrecords=5&sort=dateasc"
-            @test_throws ArgumentError build(name, (query = "x", maxrecords = 251))
-            @test_throws ArgumentError build(name, (query = "x", sort = "newest"))
-            @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 5))
+            listed = build(name, (query = "news", maxrecords = 5, sort = "dateasc"));
+            @test url(client, listed) == address * "?query=news&mode=$(row.mode)&format=json&maxrecords=5&sort=dateasc"
+            @test_throws ArgumentError build(name, (query = "news", maxrecords = 251))
+            @test_throws ArgumentError build(name, (query = "news", sort = "newest"))
+            @test_throws ArgumentError build(name, (query = "news", timelinesmooth = 5))
         elseif (row.group == :timeline)
-            smoothed = build(name, (query = "x", timelinesmooth = 5));
-            @test url(client, smoothed) == address * "?query=x&mode=$(row.mode)&format=json&timelinesmooth=5"
-            @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 31))
-            @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 0))
-            @test_throws ArgumentError build(name, (query = "x", maxrecords = 5))
+            smoothed = build(name, (query = "news", timelinesmooth = 5));
+            @test url(client, smoothed) == address * "?query=news&mode=$(row.mode)&format=json&timelinesmooth=5"
+            @test_throws ArgumentError build(name, (query = "news", timelinesmooth = 31))
+            @test_throws ArgumentError build(name, (query = "news", timelinesmooth = 0))
+            @test_throws ArgumentError build(name, (query = "news", maxrecords = 5))
         else
-            @test_throws ArgumentError build(name, (query = "x", maxrecords = 5))
-            @test_throws ArgumentError build(name, (query = "x", timelinesmooth = 5))
+            @test_throws ArgumentError build(name, (query = "news", maxrecords = 5))
+            @test_throws ArgumentError build(name, (query = "news", timelinesmooth = 5))
         end
     end
 end
@@ -399,7 +399,7 @@ end
     model = MyGdeltDocToneChartEndpointModel;
 
     # a number that is missing, and a number that is text -
-    @test_throws GdeltError process_tonechart_response_dataframe(model, "{\"tonechart\": [{\"bin\": 1}]}")
+    @test ismissing(only(process_tonechart_response_dataframe(model, "{\"tonechart\": [{\"bin\": 1}]}").count))
     @test_throws GdeltError process_tonechart_response_dataframe(model, "{\"tonechart\": [{\"bin\": \"low\", \"count\": 2}]}")
 
     # a list that is not a list, and an entry that is not an object -
@@ -835,11 +835,11 @@ end
         @test eltype(table.urlpubtimedate) == DateTime
         @test table.urlpubtimedate[1] == DateTime(features[1]["properties"]["urlpubtimedate"], dateformat"yyyy-mm-ddTHH:MM:SSZ")
 
-        # no features: no rows, and the two columns of the coordinates -
+        # no features: the coordinates and publication time keep their columns -
         answer[] = Vector{UInt8}("{\"type\": \"FeatureCollection\", \"features\": []}");
         nothing_found = api(test_client(base_url), request);
         @test nrow(nothing_found) == 0
-        @test names(nothing_found) == ["longitude", "latitude"]
+        @test names(nothing_found) == ["longitude", "latitude", "urlpubtimedate"]
         @test eltype(nothing_found.longitude) == Float64
     finally
         close(server);
@@ -850,7 +850,7 @@ end
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [10.5, -3]}, "properties": {"name": "A", "urltone": -1.5}},
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [0, 45.25]}, "properties": {"name": "B", "urltone": 2, "geores": 3}}]}""";
     table = process_geojson_response_dataframe(name, body);
-    @test names(table) == ["longitude", "latitude", "name", "urltone", "geores"]
+    @test names(table) == ["longitude", "latitude", "urlpubtimedate", "name", "urltone", "geores"]
     @test table.longitude == [10.5, 0.0] && table.latitude == [-3.0, 45.25]
     @test table.urltone == [-1.5, 2.0]
     @test isequal(table.geores, [missing, 3])

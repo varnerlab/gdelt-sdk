@@ -134,7 +134,8 @@ The first 9 fields are described in "The GDELT Visual Global Knowledge Graph
 `data.gdeltproject.org`). GDELT's announcement of the dataset,
 `blog.gdeltproject.org/gdelt-visual-knowledge-graph-vgkg-v1-0-available/`, says
 that GDELT added `LangHints` and `RawJSON` on the evening of 2016-02-12. A file
-from before that evening has the first 9 columns only.
+from before that evening has the first 9 columns only. The 11-column layout
+places `RawJSON` directly after `LangHints`, without a `WidthHeight` field.
 
 The names are spelled as in GDELT's table of the dataset in Google BigQuery,
 `gdelt-bq.gdeltv2.cloudvision`. The codebook writes the first 9 names in upper
@@ -147,7 +148,7 @@ case, e.g. `DOCUMENTIDENTIFIER`.
 - `GeoLandmarks`: the landmarks that the image shows, in the same form.
 - `Logos`: the logos that the image shows, in the same form.
 - `SafeSearch`: the four scores of Google SafeSearch, divided by `<FIELD>`.
-- `Faces`: the faces in the image, in the form of `Labels`.
+- `Faces`: the face detections, separated by `<RECORD>`. The `<FIELD>` separator divides each detection into measurements and polygons. A polygon lists pixel coordinates as `x,y` pairs separated by semicolons.
 - `OCR`: the text in the image, with the blocks of text divided by `<RECORD>`.
 - `LangHints`: the languages of the text in the image.
 - `WidthHeight`: the width and the height of the image in pixels, divided by a comma.
@@ -452,8 +453,8 @@ end
     mutable struct MyGdeltGeographicGraphFileEndpointModel <: AbstractGdeltGraphFileEndpointModel
 
 Endpoint model for a file of the Global Geographic Graph (GGG), `GET /gdeltv3/ggg/<date>.ggg.v1.english.json.gz`.
-This endpoint returns the places that the English articles of one day name, one row
-per mention of a place, with the text around the mention.
+Each row gives one mention of a place in an English-language article, with the
+surrounding text. The date of the file identifies a daily or monthly archive.
 
 The table has one column per key of the file: `DateTime`, `URL`, `Title`,
 `LangCode`, `DocTone`, `DomainCountryCode`, `Location`, `Lat`, `Lon`,
@@ -462,8 +463,8 @@ and `SharingImage`. A row that lacks a key, e.g. `Adm2Code`, has `missing` in th
 column of that key.
 
 A file can be large: the file of `20220601` is 232 MB, and GDELT gives the size
-of a file of one month as 15 to 20 GB. Save a large file with the
-[`download`](@ref) method.
+of a file of one month as 15 to 20 GB. Use [`download`](@ref) to save a monthly
+archive to disk. The [`api`](@ref) method accepts the daily archives.
 
 ### Fields
 - `date::String`: the day of the file, as 8 digits `yyyymmdd`, e.g. `"20261201"`. A file from before April 2020 holds a month, and its `date` is 6 digits `yyyymm`, e.g. `"201704"`.
@@ -846,7 +847,9 @@ GDELT changed the name of the files twice: a file from 2016-02-12 21:30 to
 2016-10-01 15:45 is `<stamp>.imagetagsv1.csv.gz`. The [`url`](@ref) method picks
 the name from the stamp.
 
-A file from before the evening of 2016-02-12 has the first 9 columns only.
+The earliest files have nine columns through `OCR`. The 11-column files have
+`LangHints` and `RawJSON` after `OCR`, and the 12-column files also have
+`WidthHeight` before `RawJSON`.
 
 ### Fields
 - `stamp::String`: the quarter hour of the file, as 14 digits `yyyymmddHHMMSS` in UTC, e.g. `"20220222160000"`.

@@ -316,10 +316,11 @@ end
 
 Return `value` when it is a GDELT timespan: a whole number followed by one of
 `units`, with no space, e.g. `"15min"`, `"24h"`, or `"3months"`. Each query API
-takes its own units, so the caller passes the units of its API.
+takes its own units. The count must be positive and a minute window must span
+at least 15 minutes. Uppercase and lowercase units have the same meaning.
 
 ### Throws
-- `ArgumentError`: when `value` is not a whole number followed by one of `units`.
+- `ArgumentError`: when the count, unit, or duration is invalid.
 """
 function _assert_timespan(value::Union{Nothing,String}, units::Vector{String}, field::String,
     name::String)
@@ -329,10 +330,18 @@ function _assert_timespan(value::Union{Nothing,String}, units::Vector{String}, f
     end
 
     # split the value into its digits and its unit -
-    found = match(r"^([0-9]+)([a-z]+)$", value);
+    found = match(r"^([0-9]+)([a-z]+)\z", lowercase(value));
     if (isnothing(found) == true || in(found.captures[2], units) == false)
         throw(ArgumentError("$(name) got $(field) = $(repr(value)). A $(field) is a whole number " *
             "followed by one of " * join(units, ", ") * ", e.g. \"1d\"."));
+    end
+
+    count = tryparse(Int, found.captures[1]);
+    if (isnothing(count) == true || count < 1)
+        throw(ArgumentError("$(name) needs a positive whole number in $(field)."));
+    end
+    if (found.captures[2] == "min" && count < 15)
+        throw(ArgumentError("$(name) needs a timespan of at least 15 minutes."));
     end
 
     return value;
@@ -592,15 +601,15 @@ returns a client for the two GDELT hosts with the default settings.
 - `api_base_url::String`: the host of the query APIs.
 - `data_base_url::String`: the host of the files.
 - `user_agent::String`: the value of the `User-Agent` header of each request.
-- `timeout_seconds::Float64`: how long a request waits for GDELT to send data. Greater than `0`.
-- `min_interval_seconds::Float64`: the shortest time between two requests to the host of the query APIs. At least `5.0` when `api_base_url` is [`GDELT_API_BASE_URL`](@ref), because GDELT answers HTTP `429` to faster requests. Any other host, e.g. a server on your machine, takes any interval from `0.0`.
+- `timeout_seconds::Float64`: the connection and read timeouts in seconds. HTTP.jl uses whole seconds, so the client rounds a positive fraction up.
+- `min_interval_seconds::Float64`: the shortest time between two requests to the host of the query APIs. At least `5.0` for the host in [`GDELT_API_BASE_URL`](@ref), including addresses that spell out port `443`, because GDELT answers HTTP `429` to faster requests. Any other host, e.g. a server on your machine, takes any interval from `0.0`.
 - `retry_wait_seconds::Vector{Float64}`: how long to wait before each retry. No entry is negative.
 
 ### Returns
 - `GdeltClient`: the client, ready to pass to [`url`](@ref), [`api`](@ref), and [`download`](@ref).
 
 ### Throws
-- `ArgumentError`: when a host or the user agent is blank, when `timeout_seconds` is not greater than `0`, when `min_interval_seconds` is negative or is below `5.0` for the GDELT host, or when `retry_wait_seconds` holds a negative entry.
+- `ArgumentError`: when a host or the user agent is blank, when `timeout_seconds` cannot represent a positive HTTP timeout, when `min_interval_seconds` is negative or is below `5.0` for the GDELT host, or when `retry_wait_seconds` holds a negative entry.
 
 ### Example
 ```julia
@@ -625,15 +634,15 @@ function GdeltClient(; api_base_url::String = GDELT_API_BASE_URL,
     end
 
     # the timeout: a request has to be given some time -
-    if ((timeout_seconds > 0.0) == false)
-        throw(ArgumentError("GdeltClient: timeout_seconds must be greater than 0, got $(timeout_seconds)"));
+    if ((0.0 < timeout_seconds < Float64(typemax(Int))) == false)
+        throw(ArgumentError("GdeltClient: timeout_seconds must round to a positive finite Int, got $(timeout_seconds)"));
     end
 
     # the pacing: never negative, and at least 5 seconds on the GDELT host -
     if ((min_interval_seconds >= 0.0) == false)
         throw(ArgumentError("GdeltClient: min_interval_seconds must not be negative, got $(min_interval_seconds)"));
     end
-    is_gdelt_host = (rstrip(api_base_url, '/') == GDELT_API_BASE_URL);
+    is_gdelt_host = (_host_key(api_base_url) == _host_key(GDELT_API_BASE_URL));
     if (is_gdelt_host == true && min_interval_seconds < 5.0)
         throw(ArgumentError("GdeltClient: min_interval_seconds must be at least 5.0 for " *
             "$(GDELT_API_BASE_URL), got $(min_interval_seconds). GDELT answers HTTP 429 to " *
@@ -649,7 +658,7 @@ function GdeltClient(; api_base_url::String = GDELT_API_BASE_URL,
 
     # the hosts are stored without a trailing slash, so that url(...) can add a path -
     return GdeltClient(String(rstrip(api_base_url, '/')), String(rstrip(data_base_url, '/')),
-        user_agent, timeout_seconds, min_interval_seconds, copy(retry_wait_seconds));
+        user_agent, ceil(timeout_seconds), min_interval_seconds, copy(retry_wait_seconds));
 end
 
 """
