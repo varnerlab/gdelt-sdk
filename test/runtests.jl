@@ -17,6 +17,7 @@ global_logger(ConsoleLogger(stderr, Logging.Warn));
 include("server.jl"); # the local server of the tests, and the fixtures
 
 @testset "GdeltSDK" begin
+    include("docs.jl");        # README and documentation
     include("recorder.jl"); # the recorder
     include("client.jl");   # the client and the error
     include("query_contracts.jl"); # published parameters and fixture capture
