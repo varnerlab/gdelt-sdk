@@ -42,10 +42,9 @@ makedocs(;
     checkdocs = :exports,
 )
 
-if GITHUB_ACTIONS
+if GITHUB_ACTIONS && get(ENV, "GITHUB_EVENT_NAME", "") == "push"
     deploydocs(;
         repo = "github.com/varnerlab/gdelt-sdk.git",
         devbranch = "main",
-        push_preview = true,
     )
 end
